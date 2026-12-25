@@ -155,7 +155,18 @@ func (s *Store) SyncSources(ctx context.Context, sources []config.Source, baseDi
 			return err
 		}
 	}
-	_, _ = tx.Exec(`DELETE FROM setting WHERE key LIKE 'source_deleted:%'`)
+	if len(sources) == 0 {
+		_, _ = tx.Exec(`DELETE FROM source`)
+		_, _ = tx.Exec(`DELETE FROM media`)
+	} else {
+		ph := strings.TrimSuffix(strings.Repeat("?,", len(sources)), ",")
+		args := make([]any, 0, len(sources))
+		for _, src := range sources {
+			args = append(args, src.ID)
+		}
+		_, _ = tx.Exec(`DELETE FROM source WHERE id NOT IN (`+ph+`)`, args...)
+		_, _ = tx.Exec(`DELETE FROM media WHERE source_id NOT IN (`+ph+`)`, args...)
+	}
 	return tx.Commit()
 }
 

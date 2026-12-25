@@ -14,17 +14,14 @@ import (
 func waitBatchDone(t *testing.T, e *testEnv, id int64) {
 	t.Helper()
 	deadline := time.Now().Add(8 * time.Second)
-	var lastB any
 	for time.Now().Before(deadline) {
 		b, _, err := e.srv.db.GetBatch(context.Background(), id)
-		lastB = b
 		if err == nil && b.Status != "running" {
 			return
 		}
 		time.Sleep(30 * time.Millisecond)
 	}
-	_, _, lastErr := e.srv.db.GetBatch(context.Background(), id)
-	t.Fatalf("batch %d did not finish, last=%+v err=%v", id, lastB, lastErr)
+	t.Fatalf("batch %d did not finish", id)
 }
 
 func TestOrganizePreviewMoveUndoCopyAndDelete(t *testing.T) {

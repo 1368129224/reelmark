@@ -24,3 +24,13 @@ func firstTemplate(ts []config.Target) string {
 	}
 	return config.DefaultTemplate
 }
+
+func (s *Server) handleSettingsPage(w http.ResponseWriter, _ *http.Request) {
+	cfg := s.Config()
+	s.render(w, http.StatusOK, "settings.html", map[string]any{"Base": s.u(""), "Theme": cfg.UI.Theme})
+}
+
+func (s *Server) handleMobilePage(w http.ResponseWriter, _ *http.Request) {
+	cfg := s.Config()
+	s.render(w, http.StatusOK, "mobile.html", map[string]any{"Base": s.u(""), "Theme": cfg.UI.Theme})
+}

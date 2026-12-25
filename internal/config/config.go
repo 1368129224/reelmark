@@ -213,10 +213,15 @@ func (c *Config) Validate() []string {
 		default:
 			errs = append(errs, fmt.Sprintf("targets[%d].on_conflict 无效", i))
 		}
-		if _, err := ParseTemplate(t.Template); err != nil {
+		sample := map[string]any{
+			"Stars": 4, "Tag": "tag", "Name": "name", "Original": "orig", "Ext": "mp4",
+			"Date": "2026-01-01", "Duration": "01:00", "Width": 1920, "Height": 1080,
+			"Index": 1, "Source": "main",
+		}
+		if _, err := RenderTemplate(t.Template, sample); err != nil {
 			errs = append(errs, fmt.Sprintf("targets[%d].template 无效: %v", i, err))
 		}
-		if _, err := ParseTemplateAllowEmpty(t.SubdirTemplate); err != nil {
+		if _, err := RenderSubdirTemplate(t.SubdirTemplate, sample); err != nil {
 			errs = append(errs, fmt.Sprintf("targets[%d].subdir_template 无效: %v", i, err))
 		}
 	}

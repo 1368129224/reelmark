@@ -1,0 +1,125 @@
+#!/usr/bin/env node
+// Optional browser E2E for reelmark. Run with:
+//   PLAYWRIGHT_PATH=/path/to/playwright REELMARK_BIN=/path/to/reelmark node scripts/e2e.cjs
+// Requires google-chrome and ffmpeg in PATH (or override CHROME_BIN).
+'use strict';
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const http = require('http');
+const net = require('net');
+const { spawn, execFileSync } = require('child_process');
+
+const pwPath = process.env.PLAYWRIGHT_PATH || 'playwright';
+const { chromium } = require(pwPath);
+const bin = process.env.REELMARK_BIN || path.resolve('bin/reelmark');
+
+function freePort() {
+  return new Promise(resolve => {
+    const s = net.createServer();
+    s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); });
+  });
+}
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
+
+(async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'reelmark-e2e-'));
+  const src = path.join(root, 'src');
+  const target = path.join(root, 'target');
+  const data = path.join(root, 'data');
+  const cfgDir = path.join(root, 'config');
+  for (const d of [src, target, data, cfgDir]) fs.mkdirSync(d, { recursive: true });
+  fs.mkdirSync(path.join(src, '精选目录'), { recursive: true });
+  // Two tiny VP9 webm files play natively in Chromium without H264 licensing.
+  for (const [rel, color] of [['-1_2_10_原片A.webm', 'red'], ['精选目录/原片B.webm', 'blue']]) {
+    execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', `color=c=${color}:s=320x180:d=2`, '-c:v', 'libvpx-vp9', '-b:v', '200k', path.join(src, rel)]);
+  }
+  const port = await freePort();
+  const cfgPath = path.join(cfgDir, 'config.toml');
+  fs.writeFileSync(cfgPath, `# reelmark E2E\n[server]\nlisten = "127.0.0.1:${port}"\n\n[auth]\nusername = "admin"\npassword_hash = ""\n\n[[sources]]\nid = "main"\nname = "测试源"\npath = ${JSON.stringify(src)}\nenabled = true\nexclude = [".*"]\n\n[[targets]]\nid = "lib"\nname = "整理库"\npath = ${JSON.stringify(target)}\nmode = "move"\non_conflict = "rename"\ntemplate = "{{ .Stars }}星-{{ .Tag }}-{{ .Name }}"\nsubdir_template = ""\n\n[organize]\ndefault_target = "lib"\nrequire_watched = true\nmin_stars = 1\nkeep_organized_in_list = true\nconfirm_organize = true\n\n[playback]\nwatched_threshold = 0.9\nsave_progress = true\nreset_progress_on_unwatch = true\n\n[scan]\non_start = false\ninterval = "0"\n\n[ui]\nconfirm_delete = true\ntheme = "light"\n`);
+  execFileSync(bin, ['-config', cfgPath, '-data', data, '-set-password', 'password123'], { stdio: 'pipe' });
+  const srv = spawn(bin, ['-config', cfgPath, '-data', data], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let stderr = '';
+  srv.stderr.on('data', d => { stderr += d.toString(); });
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    for (let i = 0; i < 100; i++) {
+      const ok = await new Promise(r => http.get(base + '/healthz', res => { res.resume(); r(res.statusCode === 200); }).on('error', () => r(false)));
+      if (ok) break;
+      await sleep(100);
+    }
+    const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN || '/usr/bin/google-chrome', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+    try {
+      const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+      const page = await ctx.newPage();
+      const pageErrors = [];
+      page.on('pageerror', e => pageErrors.push(e.message));
+      await page.goto(base + '/files');
+      await page.waitForSelector('#login-btn');
+      await page.fill('#password', 'password123');
+      await page.click('#login-btn');
+      await page.waitForURL('**/files');
+      await page.click('#scan-btn');
+      await page.waitForSelector('.file-row[data-id]', { timeout: 15000 });
+      await page.waitForTimeout(300);
+      // Open root file A.
+      await page.click('.file-row[data-id]:has-text("原片A")');
+      await page.waitForSelector('#video-player:not([hidden])');
+      await page.waitForTimeout(400);
+      await page.locator('#player-stars .star-btn').nth(4).click();
+      const rating = await page.evaluate(async () => { const b = await (await fetch('/api/browse?source=main')).json(); return b.items.find(i => i.name.includes('原片A')).rating; });
+      assert(rating === 5, 'PC star rating did not persist: ' + rating);
+
+      // Organise A via strip (triggers modal then confirm).
+      await page.fill('#org-tag', '精选');
+      await page.fill('#org-name', '网页标题A');
+      await page.locator('#org-stars .star-btn').nth(3).click();
+      await page.click('#organize-btn');
+      await page.waitForSelector('.modal');
+      await page.locator('.modal button').last().click();
+      for (let i = 0; i < 50; i++) {
+        if (fs.existsSync(path.join(target, '4星-精选-网页标题A.webm'))) break;
+        await sleep(100);
+      }
+      assert(fs.existsSync(path.join(target, '4星-精选-网页标题A.webm')), 'organised target file not created');
+
+      // Navigate to subfolder and delete B with confirmation.
+      await page.click('.file-row.dir-row:has-text("精选目录")');
+      await page.waitForSelector('.file-row[data-id]');
+      await page.click('.file-row[data-id]');
+      await page.waitForTimeout(200);
+      await page.click('#delete-btn');
+      await page.waitForSelector('.modal');
+      await page.locator('.modal button').last().click();
+      await page.waitForTimeout(500);
+      assert(!fs.existsSync(path.join(src, '精选目录', '原片B.webm')), 'delete button did not remove file');
+      assert(pageErrors.length === 0, 'browser JS errors: ' + pageErrors.join('; '));
+
+      // Settings page renders and saves.
+      await page.goto(base + '/settings');
+      await page.waitForSelector('#save-settings-btn');
+      await page.waitForSelector('#sources-list input');
+      await page.click('#save-settings-btn');
+      await page.waitForFunction(() => document.getElementById('dirty-status').textContent.includes('已保存'), null, { timeout: 5000 });
+      assert(fs.readFileSync(cfgPath, 'utf8').includes('# reelmark E2E'), 'settings save dropped top comment');
+
+      // Mobile client: play A? A already moved; scan source and test controls availability.
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto(base + '/m');
+      await page.waitForSelector('#m-seen');
+      const posOk = await page.evaluate(() => document.getElementById('m-seen').getBoundingClientRect().left < document.getElementById('m-organize').getBoundingClientRect().left);
+      assert(posOk, 'mobile 已看 button should be left of organise button');
+      assert(pageErrors.length === 0, 'browser JS errors after mobile: ' + pageErrors.join('; '));
+
+      console.log('E2E PASS: login, play UI, rating, organise modal, delete modal, settings save, mobile layout');
+    } finally {
+      await browser.close();
+    }
+  } finally {
+    srv.kill('SIGTERM');
+    await sleep(300);
+    try { fs.rmSync(root, { recursive: true, force: true }); } catch {}
+    if (process.env.REELMARK_DEBUG_STDERR) console.error(stderr);
+  }
+})().catch(e => { console.error(e.stack || e); process.exit(1); });

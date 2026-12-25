@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#2563eb"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="reelmark">
+  <title>reelmark 手机版</title><link rel="manifest" href="{{.Base}}/manifest.webmanifest"><link rel="apple-touch-icon" href="{{.Base}}/icons/180.png"><link rel="stylesheet" href="{{.Base}}/static/app.css">
+</head>
+<body data-base="{{.Base}}" data-theme="{{.Theme}}">
+<div class="m-shell">
+  <header class="m-header"><strong>reelmark</strong><div style="display:flex;gap:.4rem;align-items:center"><select id="m-source"></select><a class="ghost small" style="padding:.35rem" href="{{.Base}}/files">桌面版</a></div></header>
+  <div class="breadcrumb" id="m-breadcrumb"></div>
+  <div class="m-player">
+    <video id="m-video" controls playsinline preload="metadata" hidden></video>
+    <audio id="m-audio" controls preload="metadata" hidden></audio>
+    <div id="m-empty" class="empty-stage" style="padding:3rem 1rem;background:#0b1220;border-radius:10px">点下方文件开始播放</div>
+  </div>
+  <div class="m-rating"><div id="m-stars" class="stars big"></div><span id="m-name" class="muted" style="font-size:.85rem;flex:1;min-width:120px">未选择</span></div>
+  <div class="m-actions">
+    <button id="m-seen" class="ghost" type="button" disabled>已看</button>
+    <button id="m-delete" class="danger" type="button" disabled>删除</button>
+    <button id="m-organize" type="button">整理已观看视频</button>
+  </div>
+  <div class="m-target">
+    <select id="m-target"></select>
+    <button id="m-newdir" class="ghost small" type="button">新建子目录</button>
+    <input id="m-subdir" placeholder="目标子目录（可选）">
+    <button id="m-target-settings-toggle" class="ghost small" type="button">设置目标路径</button>
+  </div>
+  <div id="m-target-settings" class="card" hidden>
+    <label style="display:grid;gap:.3rem">当前目标的根路径（容器内）<input id="m-target-root"></label>
+    <div class="toolbar" style="margin-top:.5rem"><button id="m-target-root-save" class="small">保存目标路径</button><span class="muted" style="font-size:.78rem">或到完整「设置」修改</span></div>
+  </div>
+  <div class="toolbar" style="justify-content:space-between;margin-top:.5rem"><span id="m-summary" class="muted"></span><button id="m-scan" class="ghost small">扫描当前源</button></div>
+  <div id="m-list"></div>
+</div>
+<div id="toast" class="toast" hidden></div>
+<script src="{{.Base}}/static/app.js" defer></script><script src="{{.Base}}/static/mobile.js" defer></script>
+</body>
+</html>

@@ -152,9 +152,12 @@ func (s *Server) routes() {
 	})
 	s.mux.HandleFunc("GET /login", s.handleLoginPage)
 	s.mux.Handle("POST /api/auth/login", s.checkOrigin(http.HandlerFunc(s.handleLogin)))
-	s.mux.Handle("GET /manifest.webmanifest", s.requireAuth(http.HandlerFunc(s.handleManifest)))
-	s.mux.Handle("GET /sw.js", s.requireAuth(http.HandlerFunc(s.handleServiceWorker)))
-	s.mux.Handle("GET /icons/", s.requireAuth(http.HandlerFunc(s.handleIcon)))
+	s.mux.Handle("GET /manifest.webmanifest", http.HandlerFunc(s.handleManifest))
+	s.mux.Handle("GET /sw.js", http.HandlerFunc(s.handleServiceWorker))
+	s.mux.Handle("GET /icons/", http.HandlerFunc(s.handleIcon))
+	s.mux.Handle("GET /favicon.ico", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, s.u("/icons/192.png"), http.StatusFound)
+	}))
 
 	s.mux.Handle("POST /api/auth/logout", s.requireAuth(s.checkOrigin(http.HandlerFunc(s.handleLogout))))
 	s.mux.Handle("GET /api/auth/me", s.requireAuth(http.HandlerFunc(s.handleMe)))
@@ -182,6 +185,13 @@ func (s *Server) routes() {
 	s.mux.Handle("GET /api/targets", s.requireAuth(http.HandlerFunc(s.handleTargets)))
 	s.mux.Handle("POST /api/targets/{id}/mkdir", s.requireAuth(s.checkOrigin(http.HandlerFunc(s.handleTargetMkdir))))
 	s.mux.Handle("GET /organize", s.authPage(http.HandlerFunc(s.handleOrganizePage)))
+	s.mux.Handle("GET /api/settings", s.requireAuth(http.HandlerFunc(s.handleSettingsGet)))
+	s.mux.Handle("PUT /api/settings", s.requireAuth(s.checkOrigin(http.HandlerFunc(s.handleSettingsPut))))
+	s.mux.Handle("POST /api/settings/validate", s.requireAuth(s.checkOrigin(http.HandlerFunc(s.handleSettingsValidate))))
+	s.mux.Handle("POST /api/settings/preview-name", s.requireAuth(s.checkOrigin(http.HandlerFunc(s.handlePreviewName))))
+	s.mux.Handle("POST /api/settings/test-paths", s.requireAuth(s.checkOrigin(http.HandlerFunc(s.handleTestPaths))))
+	s.mux.Handle("GET /settings", s.authPage(http.HandlerFunc(s.handleSettingsPage)))
+	s.mux.Handle("GET /m", s.authPage(http.HandlerFunc(s.handleMobilePage)))
 
 	s.mux.Handle("GET /{$}", s.authPage(http.HandlerFunc(s.handleFilesPage)))
 	s.mux.Handle("GET /files", s.authPage(http.HandlerFunc(s.handleFilesPage)))
@@ -197,6 +207,12 @@ func mustSubFS(fsys fs.FS, dir string) fs.FS {
 
 func (s *Server) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started := time.Now()
+		defer func() {
+			if d := time.Since(started); d > time.Second {
+				s.log.Warn("slow request", "method", r.Method, "path", r.URL.Path, "duration", d)
+			}
+		}()
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "same-origin")
 		w.Header().Set("X-Frame-Options", "SAMEORIGIN")

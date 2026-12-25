@@ -308,6 +308,8 @@
     }, 1200);
   }
 
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register(base + '/sw.js', { scope: base + '/' }).catch(() => {});
+
   if (body.classList.contains('workspace') || $('workspace')) {
     document.addEventListener('keydown', e => {
       const tag = (e.target.tagName || '').toLowerCase();
