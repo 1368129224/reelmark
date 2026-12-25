@@ -46,8 +46,10 @@
   function fmtSize(n) { if (!n) return '0 B'; const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; } return n.toFixed(i ? 1 : 0) + ' ' + u[i]; }
   function fmtTime(sec) { sec = Math.floor(sec || 0); return String(Math.floor(sec / 60)).padStart(2, '0') + ':' + String(sec % 60).padStart(2, '0'); }
   function deriveTitle(name) {
-    let s = name.replace(/\.[^.]+$/, '').replace(/^-?\d+_\d+_(?:\d+_?)?/, '').replace(/\s*\(\d+\)$/, '').trim();
-    return s || '未命名';
+    const stem = name.replace(/\.[^.]+$/, '').trim();
+    let s = stem.replace(/^-?\d+_\d+_(?:\d+_?)?/, '').trim();
+    const short = s.replace(/\s*\(\d+\)$/, '').trim();
+    return short || s || stem || '未命名';
   }
   function defaultTag(rel) { const p = rel.split('/'); return p.length > 1 ? p[p.length - 2] : '未分类'; }
   function savePrefs() {
