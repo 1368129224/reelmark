@@ -30,7 +30,7 @@ func (s *Server) handleManifest(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) handleServiceWorker(w http.ResponseWriter, _ *http.Request) {
 	base := s.u("")
-	js := fmt.Sprintf(`const CACHE='reelmark-static-v3';
+	js := fmt.Sprintf(`const CACHE='reelmark-static-v4';
 const SHELL=%s;
 self.addEventListener('install',e=>{self.skipWaiting();e.waitUntil(caches.open(CACHE).then(c=>c.addAll(SHELL)).catch(()=>{}));});
 self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim()));});

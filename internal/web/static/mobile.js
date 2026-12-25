@@ -1,117 +1,381 @@
+/* Simplified PWA (/m): clean file-list home, on-demand player sheet and tools sheet. */
 (() => {
   'use strict';
-  const RM = window.RM; if (!RM || !document.getElementById('m-organize')) return;
-  const $ = id => document.getElementById(id), { api, el, clear, toast, fmtSize, starsNode } = RM;
-  let cfg = null, sources = [], targets = [], items = [], dirs = [], source = localStorage.getItem('rm.m.source') || '', dir = '', current = null, active = $('m-video');
+  const RM = window.RM;
+  if (!RM || !document.getElementById('m-open-tools')) return;
+  const $ = (id) => document.getElementById(id);
+  const { api, el, clear, toast, fmtSize, fmtTime, starsNode } = RM;
+  const base = document.body.dataset.base || '';
 
-  function stars(rating, cb) { return starsNode(rating, cb, true); }
-  async function init() {
-    [cfg, sources, targets] = await Promise.all([api('/api/settings'), api('/api/sources'), api('/api/targets')]);
-    const sel = $('m-source'); clear(sel);
-    for (const s of sources.filter(x => x.enabled)) sel.appendChild(el('option', { value: s.id, text: s.name }));
-    if (!sources.some(s => s.id === source && s.enabled)) source = sources.length ? sources.find(x => x.enabled)?.id || '' : '';
-    sel.value = source;
-    const ts = $('m-target'); clear(ts);
-    for (const t of targets) ts.appendChild(el('option', { value: t.id, text: t.name }));
-    const savedT = localStorage.getItem('rm.m.target'); if (savedT && targets.some(t => t.id === savedT)) ts.value = savedT;
-    updateTargetRoot(); restoreSubdir(); loadList();
+  let cfg = null, sources = [], targets = [], items = [], dirs = [], current = null, active = null;
+  let source = localStorage.getItem('rm.m.source') || '';
+  let dir = '', filter = '', query = '', searchTimer = null, orgMetaTimer = null, listSeq = 0;
+
+  function deriveTitle(name) {
+    const stem = (name || '').replace(/\.[^.]+$/, '').trim();
+    const stripped = stem.replace(/^-?\d+_\d+_(?:\d+_?)?/, '').trim();
+    const short = stripped.replace(/\s*\(\d+\)$/, '').trim();
+    return short || stripped || stem || '未命名';
   }
-  $('m-source').onchange = () => { source = $('m-source').value; dir = ''; localStorage.setItem('rm.m.source', source); loadList(); };
-  $('m-target').onchange = () => { localStorage.setItem('rm.m.target', $('m-target').value); updateTargetRoot(); restoreSubdir(); };
+  function defaultTag(rel) { const parts = (rel || '').split('/'); return parts.length > 1 ? parts[parts.length - 2] : '未分类'; }
   function subdirMap() { try { return JSON.parse(localStorage.getItem('rm.m.subdirs') || '{}') || {}; } catch { return {}; } }
-  function saveSubdir() { const id = $('m-target').value, v = $('m-subdir').value; localStorage.setItem('rm.m.subdir', v); const m = subdirMap(); m[id] = v; localStorage.setItem('rm.m.subdirs', JSON.stringify(m)); }
-  function restoreSubdir() { const m = subdirMap(), id = $('m-target').value; $('m-subdir').value = Object.prototype.hasOwnProperty.call(m, id) ? m[id] : (localStorage.getItem('rm.m.subdir') || ''); }
+
+  async function init() {
+    const [settingsData, srcList, tgtList] = await Promise.all([api('/api/settings'), api('/api/sources'), api('/api/targets')]);
+    cfg = settingsData.config || settingsData;
+    sources = srcList; targets = tgtList;
+    const sel = $('m-source');
+    clear(sel);
+    for (const s of sources.filter((x) => x.enabled)) sel.appendChild(el('option', { value: s.id, text: s.name }));
+    if (!sources.some((s) => s.id === source && s.enabled)) source = sources.length ? (sources.find((x) => x.enabled) || {}).id || '' : '';
+    sel.value = source;
+
+    for (const targetSel of [$('m-target'), $('m-root-target')]) {
+      clear(targetSel);
+      for (const t of targets) targetSel.appendChild(el('option', { value: t.id, text: t.name }));
+      const savedT = localStorage.getItem('rm.m.target');
+      targetSel.value = savedT && targets.some((t) => t.id === savedT) ? savedT : (targets[0] ? targets[0].id : '');
+    }
+    updateTargetRoot(); restoreSubdir(); renderStars(); updatePreview(); loadList();
+  }
+
+  // Source, search, filter chips
+  $('m-source').onchange = () => { source = $('m-source').value; dir = ''; localStorage.setItem('rm.m.source', source); loadList(); };
+  $('m-search').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { query = $('m-search').value.trim(); loadList(); }, 200); });
+  document.querySelectorAll('.m-chip').forEach((chip) => chip.addEventListener('click', () => {
+    document.querySelectorAll('.m-chip').forEach((c) => c.classList.toggle('active', c === chip));
+    filter = chip.dataset.filter || '';
+    loadList();
+  }));
+
+  function saveSubdir() {
+    const id = $('m-target').value, v = $('m-subdir').value;
+    localStorage.setItem('rm.m.target', id);
+    localStorage.setItem('rm.m.subdir', v);
+    const map = subdirMap(); map[id] = v;
+    localStorage.setItem('rm.m.subdirs', JSON.stringify(map));
+    syncTargetSelects(id);
+  }
+  function restoreSubdir() {
+    const map = subdirMap(), id = $('m-target').value;
+    $('m-subdir').value = Object.prototype.hasOwnProperty.call(map, id) ? map[id] : (localStorage.getItem('rm.m.subdir') || '');
+  }
+  function syncTargetSelects(id) {
+    for (const sid of ['m-target', 'm-root-target']) if ($(sid).value !== id) $(sid).value = id;
+  }
+  $('m-target').onchange = () => { syncTargetSelects($('m-target').value); restoreSubdir(); saveSubdir(); updatePreview(); };
   $('m-subdir').addEventListener('input', saveSubdir);
-  function updateTargetRoot() { const t = targets.find(x => x.id === $('m-target').value); if (t) $('m-target-root').value = t.path; }
-  $('m-target-settings-toggle').onclick = () => { $('m-target-settings').hidden = !$('m-target-settings').hidden; };
+  $('m-root-target').onchange = () => { syncTargetSelects($('m-root-target').value); updateTargetRoot(); };
 
   async function loadList() {
-    const d = await api('/api/browse?source=' + encodeURIComponent(source) + '&path=' + encodeURIComponent(dir) + '&page_size=500');
-    items = (d.items || []).filter(i => !i.organized && i.status !== 'missing');
-    dirs = d.dirs || [];
+    const seq = ++listSeq;
+    const params = new URLSearchParams({ source, path: dir, q: query, filter, page_size: '500' });
+    const data = await api('/api/browse?' + params.toString());
+    if (seq !== listSeq) return;
+    items = (data.items || []).filter((it) => it.status !== 'missing');
+    dirs = data.dirs || [];
     renderBreadcrumb(); renderList();
-    $('m-summary').textContent = items.length + ' 个文件';
-  }
-  function renderBreadcrumb() {
-    const b = clear($('m-breadcrumb'));
-    b.appendChild(el('button', { text: '根目录', onclick: () => goDir('') }));
-    let cur = '';
-    for (const part of dir ? dir.split('/') : []) { cur = cur ? cur + '/' + part : part; const full = cur; b.appendChild(el('span', { text: ' / ' })); b.appendChild(el('button', { text: part, onclick: () => goDir(full) })); }
-  }
-  function goDir(d) { dir = d; clearStage(); loadList(); }
-  function renderList() {
-    const box = clear($('m-list'));
-    for (const d of dirs) box.appendChild(el('div', { class: 'm-item', onclick: () => goDir(d) }, [el('span', { text: '📁 ' + d.split('/').pop() }), el('span', { text: '›', class: 'muted' })]));
-    for (const it of items) {
-      const st = it.watched ? '已看' : (it.position > 0 ? '在看' : '未看');
-      box.appendChild(el('div', { class: 'm-item' + (current && current.id === it.id ? ' active' : ''), onclick: () => select(it) }, [
-        el('div', { style: 'min-width:0' }, [el('div', { text: it.name, style: 'overflow:hidden;text-overflow:ellipsis;max-width:58vw;white-space:nowrap' }), el('small', { class: 'muted', text: fmtSize(it.size) + ' · ' + st })]),
-        el('span', { style: 'color:var(--star)', text: it.rating ? '★'.repeat(it.rating) : '未评' }),
-      ]));
-    }
+    $('m-summary').textContent = (data.total || items.length) + ' 个';
   }
 
+  function renderBreadcrumb() {
+    const box = clear($('m-breadcrumb'));
+    box.appendChild(el('button', { text: '根目录', onclick: () => goDir('') }));
+    let acc = '';
+    for (const part of dir ? dir.split('/') : []) {
+      acc = acc ? acc + '/' + part : part;
+      const full = acc;
+      box.appendChild(el('span', { class: 'muted', text: '/' }));
+      box.appendChild(el('button', { text: part, onclick: () => goDir(full) }));
+    }
+  }
+  function goDir(d) { dir = d; loadList().catch((e) => toast(e.message, true)); }
+
+  function renderList() {
+    const box = clear($('m-list'));
+    for (const d of dirs) {
+      box.appendChild(el('button', { type: 'button', class: 'm-dir-row', onclick: () => goDir(d) }, [
+        el('span', { text: '📁 ' + d.split('/').pop() }), el('span', { class: 'muted', text: '›' }),
+      ]));
+    }
+    for (const it of items) {
+      const meta = el('div', { class: 'm-item-meta' }, [
+        el('span', { class: 'm-badge' + (it.watched ? ' ok' : (it.position > 0 ? ' warn' : '')), text: it.watched ? '已看' : (it.position > 0 ? '在看' : '未看') }),
+        el('span', { text: fmtSize(it.size) }),
+      ]);
+      if (it.duration) meta.appendChild(el('span', { text: fmtTime(it.duration) }));
+      const sub = el('div', { class: 'm-item-sub' }, [
+        meta,
+        it.rating ? el('span', { class: 'm-stars-label', text: '★' + it.rating }) : el('span', { class: 'muted', text: '未评分' }),
+      ]);
+      box.appendChild(el('button', {
+        type: 'button', class: 'm-item' + (current && current.id === it.id ? ' active' : ''), onclick: () => select(it),
+      }, [
+        el('div', { class: 'm-item-main' }, [el('div', { class: 'm-item-title', text: it.name }), sub]),
+        el('span', { class: 'm-chev muted', text: '›' }),
+      ]));
+    }
+    if (!dirs.length && !items.length) box.appendChild(el('div', { class: 'm-empty', text: query || filter ? '没有匹配的文件' : '这里暂时没有文件' }));
+  }
+
+  // Player sheet
   function select(it) {
     if (it.kind !== 'video' && it.kind !== 'audio') { toast('此格式不能内嵌播放'); return; }
+    clearTimeout(orgMetaTimer);
     current = it;
-    active = it.kind === 'audio' ? $('m-audio') : $('m-video');
-    if (active === $('m-video')) { $('m-audio').pause(); $('m-audio').hidden = true; } else { $('m-video').pause(); $('m-video').hidden = true; }
-    $('m-empty').hidden = true; active.hidden = false;
-    active.src = RMBase() + '/api/media/' + it.id + '/stream'; active.load();
-    active.ontimeupdate = () => { const now = Date.now(); if (now - (it._last || 0) > 5000) { it._last = now; sendProg(false); } };
-    active.onplaying = () => sendProg(false, true);
-    active.onended = () => sendProg(true, false);
-    active.onloadedmetadata = () => { api('/api/media/' + it.id + '/duration', { method: 'POST', body: { duration: active.duration || 0, width: active.videoWidth || 0, height: active.videoHeight || 0 } }).catch(() => {}); if (it.position > 0 && it.position < active.duration - 5) active.currentTime = it.position; };
-    active.onerror = () => toast('浏览器无法解码该文件，可尝试转码或下载', true);
+    const nextPlayer = it.kind === 'audio' ? $('m-audio') : $('m-video');
+    if (active && active !== nextPlayer) { active.pause(); active.removeAttribute('src'); active.load(); active.hidden = true; }
+    active = nextPlayer;
+    active.hidden = false; $('m-play-error').hidden = true;
+    active.src = base + '/api/media/' + it.id + '/stream';
+    active.load();
+    active.ontimeupdate = () => { const now = Date.now(); if (now - (it._last || 0) > 5000) { it._last = now; sendProg(false, true).catch(() => {}); } };
+    active.onplaying = () => sendProg(false, true).catch(() => {});
+    active.onpause = () => sendProg(false, false).catch(() => {});
+    active.onended = () => sendProg(true, false).catch(() => {});
+    active.onloadedmetadata = () => {
+      api('/api/media/' + it.id + '/duration', { method: 'POST', body: { duration: active.duration || 0, width: active.videoWidth || 0, height: active.videoHeight || 0 } }).catch(() => {});
+      if (it.position > 0 && it.position < active.duration - 5) active.currentTime = it.position;
+    };
+    active.onerror = () => { $('m-play-error').hidden = false; $('m-download').href = base + '/api/media/' + it.id + '/stream?download=1'; };
     active.play().catch(() => {});
-    $('m-name').textContent = it.name;
-    $('m-seen').disabled = false; $('m-delete').disabled = false;
+
+    $('m-now-title').textContent = it.name;
+    $('m-seen').disabled = false; $('m-delete').disabled = false; $('m-organize').disabled = false;
+    $('m-tag').value = it.org_tag || defaultTag(it.rel_path);
+    $('m-name-input').value = it.title && it.title !== '未命名' ? it.title : deriveTitle(it.name);
+    $('m-download').href = base + '/api/media/' + it.id + '/stream?download=1';
+    updateSeenBtn(); renderStars(); updatePreview(); renderList();
+    $('m-player-modal').hidden = false;
+  }
+
+  function closePlayer() {
+    clearTimeout(orgMetaTimer);
+    if (current) flushOrgMeta(current);
+    $('m-video').pause(); $('m-audio').pause();
+    current = null;
+    $('m-player-modal').hidden = true;
+    $('m-seen').disabled = true; $('m-delete').disabled = true; $('m-organize').disabled = true;
     renderStars(); renderList();
+    loadList().catch(() => {});
   }
-  function RMBase() { return document.body.dataset.base || ''; }
+  $('m-close-player').onclick = closePlayer;
+  $('m-player-modal').addEventListener('pointerdown', (e) => { if (e.target === $('m-player-modal')) closePlayer(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('m-player-modal').hidden) closePlayer(); });
+  $('m-prev').onclick = () => stepItem(-1);
+  $('m-next').onclick = () => stepItem(1);
+  function stepItem(delta) {
+    if (!items.length) return;
+    const idx = current ? items.findIndex((i) => i.id === current.id) : 0;
+    const next = items[(Math.max(0, idx) + delta + items.length) % items.length];
+    if (next) select(next);
+  }
+
   async function sendProg(ended, playing) {
-    if (!current) return;
-    try { const r = await api('/api/media/' + current.id + '/progress', { method: 'POST', body: { position: active.currentTime || 0, duration: active.duration || 0, ended, playing } }); current.watched = r.watched; current.position = r.position; renderList(); } catch { /* ignore transient progress error */ }
+    if (!current || !active) return;
+    const r = await api('/api/media/' + current.id + '/progress', { method: 'POST', body: { position: active.currentTime || 0, duration: active.duration || 0, ended: !!ended, playing: !!playing } });
+    current.watched = r.watched; current.position = r.position;
+    updateSeenBtn(); renderList();
   }
-  function renderStars() { $('m-stars').replaceChildren(...stars(current ? current.rating : 0, async (s) => { if (!current) { toast('请先选择视频'); return; } try { await api('/api/media/' + current.id + '/rating', { method: 'POST', body: { stars: s } }); current.rating = s; renderStars(); renderList(); } catch (e) { toast(e.message, true); } }).childNodes); }
-  $('m-seen').onclick = async () => { if (!current) return; try { await api('/api/media/' + current.id + '/watched', { method: 'POST', body: { watched: true } }); current.watched = true; $('m-seen').textContent = '已看 ✓'; renderList(); toast('已标记为已看'); } catch (e) { toast(e.message, true); } };
+  function updateSeenBtn() { if (current) $('m-seen').textContent = current.watched ? '已看 ✓' : '标为已看'; }
+
+  function renderStars() {
+    const rating = current ? current.rating : 0;
+    $('m-stars').replaceChildren(...starsNode(rating, async (s) => {
+      if (!current) return;
+      const old = current.rating; current.rating = s; renderStars(); updatePreview();
+      try { await api('/api/media/' + current.id + '/rating', { method: 'POST', body: { stars: s } }); renderList(); }
+      catch (e) { current.rating = old; renderStars(); updatePreview(); toast(e.message, true); }
+    }).childNodes);
+  }
+
+  $('m-seen').onclick = async () => {
+    if (!current) return;
+    flushOrgMeta(current);
+    const next = !current.watched, old = current.watched;
+    current.watched = next; if (!next) current.position = 0; updateSeenBtn(); renderList();
+    try { await api('/api/media/' + current.id + '/watched', { method: 'POST', body: { watched: next } }); }
+    catch (e) { current.watched = old; updateSeenBtn(); renderList(); toast(e.message, true); }
+  };
+
+  // Organise meta & single-item actions (shared server fields with desktop)
+  function updatePreview() {
+    const n = current && current.rating >= 1 ? current.rating : 4;
+    const tag = $('m-tag').value.trim() || '未分类', name = $('m-name-input').value.trim() || '未命名';
+    const ext = current ? current.ext : '.mp4';
+    $('m-preview').textContent = `${n}星-${tag}-${name}${ext}`;
+  }
+  function flushOrgMeta(item) {
+    clearTimeout(orgMetaTimer);
+    api('/api/media/' + item.id + '/org-meta', { method: 'POST', body: { tag: $('m-tag').value.trim() || defaultTag(item.rel_path), name: $('m-name-input').value.trim() || deriveTitle(item.name), suffix: false } })
+      .then((r) => { item.org_tag = r.org_tag; item.title = r.title; }).catch(() => {});
+  }
+  function scheduleOrgMeta() {
+    updatePreview();
+    const item = current; if (!item) return;
+    clearTimeout(orgMetaTimer);
+    orgMetaTimer = setTimeout(() => flushOrgMeta(item), 350);
+  }
+  $('m-tag').addEventListener('input', scheduleOrgMeta);
+  $('m-name-input').addEventListener('input', scheduleOrgMeta);
+
+  $('m-newdir').onclick = () => {
+    if (!$('m-target').value) { toast('请先选择目标目录'); return; }
+    window.RMPathPicker.open({ targetId: $('m-target').value, mode: 'subdir', initialRel: $('m-subdir').value, title: '选择或新建目标子目录', onChoose: (rel) => { $('m-subdir').value = rel; saveSubdir(); toast(rel ? `已选子目录：${rel}` : '已选目标根目录'); } });
+  };
+
+  async function runOrganize(payload, label) {
+    let r;
+    try { r = await api('/api/organize/run', { method: 'POST', body: payload }); }
+    catch (e) {
+      if (!e.data || !e.data.need_confirm) throw e;
+      const ok = await RM.confirmModal(label, label, '开始整理');
+      if (!ok) return null;
+      payload.confirm = true;
+      r = await api('/api/organize/run', { method: 'POST', body: payload });
+    }
+    return r;
+  }
+  async function pollBatch(id) {
+    for (let i = 0; i < 120; i++) {
+      await new Promise((res) => setTimeout(res, 800));
+      const d = await api('/api/organize/batches/' + id);
+      if (d.batch.status !== 'running') return d.batch;
+      $('m-org-status').textContent = `整理中… 成功 ${d.batch.ok_count} / 失败 ${d.batch.fail_count}`;
+    }
+    return null;
+  }
+
+  $('m-organize').onclick = async () => {
+    if (!current) return;
+    if (!$('m-target').value) { toast('请先选择目标目录'); return; }
+    flushOrgMeta(current);
+    const item = current, targetId = $('m-target').value, subdir = $('m-subdir').value.trim();
+    const payload = {
+      target_id: targetId, ids: [item.id], subdir, confirm: false,
+      tag: $('m-tag').value.trim() || defaultTag(item.rel_path),
+      name: $('m-name-input').value.trim() || deriveTitle(item.name),
+      stars: item.rating >= 1 ? item.rating : 4, suffix: false,
+    };
+    try {
+      const r = await runOrganize(payload, `整理当前视频到目标目录（${subdir || '根目录'}）？`);
+      if (!r) return;
+      $('m-organize').disabled = true;
+      const b = await pollBatch(r.batch_id);
+      toast(b && b.ok_count ? '整理完成' : '整理结束：' + (b ? b.fail_count + ' 个失败' : ''));
+      closePlayer();
+    } catch (e) { toast(e.message, true); } finally { if (current) $('m-organize').disabled = false; }
+  };
+
   $('m-delete').onclick = async () => {
     if (!current) return;
     try {
-      try { await api('/api/media/' + current.id, { method: 'DELETE' }); } catch (e) { if (!e.data || !e.data.need_confirm) throw e; if (!await RM.confirmModal('确认彻底删除', '永久删除「' + current.name + '」？此操作不可恢复。', '删除')) return; await api('/api/media/' + current.id + '?confirm=1', { method: 'DELETE' }); }
-      toast('已删除'); clearStage(); loadList();
-    } catch (e) { toast(e.message, true); }
-  };
-  function clearStage() { current = null; $('m-video').pause(); $('m-audio').pause(); $('m-video').hidden = true; $('m-audio').hidden = true; $('m-empty').hidden = false; $('m-name').textContent = '未选择'; $('m-seen').disabled = true; $('m-delete').disabled = true; $('m-seen').textContent = '已看'; renderStars(); }
-
-  $('m-organize').onclick = async () => {
-    const p = { target_id: $('m-target').value, source, dir, min_stars: cfg.organize.min_stars, only_watched: true, subdir: $('m-subdir').value.trim(), confirm: false };
-    try {
-      let r;
-      try { r = await api('/api/organize/run', { method: 'POST', body: p }); }
+      try { await api('/api/media/' + current.id, { method: 'DELETE' }); }
       catch (e) {
         if (!e.data || !e.data.need_confirm) throw e;
-        if (!await RM.confirmModal('整理已观看视频', '把当前目录下已看且评分 ≥ ' + p.min_stars + ' 星的 ' + (e.data.count || 0) + ' 个视频整理到所选目标。', '开始整理')) return;
-        p.confirm = true; r = await api('/api/organize/run', { method: 'POST', body: p });
+        if (!await RM.confirmModal('确认彻底删除', `永久删除「${current.name}」？此操作不可恢复。`, '删除')) return;
+        await api('/api/media/' + current.id + '?confirm=1', { method: 'DELETE' });
       }
-      clearStage(); toast('整理已开始 #' + r.batch_id);
-      const t = setInterval(async () => {
-        try { const d = await api('/api/organize/batches/' + r.batch_id); if (d.batch.status !== 'running') { clearInterval(t); toast('整理完成：' + d.batch.ok_count + ' 成功，' + d.batch.fail_count + ' 失败'); loadList(); } } catch { clearInterval(t); }
-      }, 800);
+      toast('已删除'); closePlayer();
     } catch (e) { toast(e.message, true); }
   };
-  $('m-newdir').onclick = () => {
-    window.RMPathPicker.open({ targetId: $('m-target').value, mode: 'subdir', initialRel: $('m-subdir').value, title: '选择或新建目标子目录', onChoose: (rel) => { $('m-subdir').value = rel; saveSubdir(); toast(rel ? '已选子目录：' + rel : '已选目标根目录'); } });
+
+  // Management sheet
+  $('m-open-tools').onclick = () => { $('m-tools-modal').hidden = false; updateTargetRoot(); };
+  $('m-close-tools').onclick = () => { $('m-tools-modal').hidden = true; };
+  $('m-tools-modal').addEventListener('pointerdown', (e) => { if (e.target === $('m-tools-modal')) $('m-tools-modal').hidden = true; });
+  $('m-logout').onclick = async () => { try { await api('/api/auth/logout', { method: 'POST' }); } catch {} location.pathname = base + '/login'; };
+
+  $('m-organize-watched').onclick = async () => {
+    if (!$('m-target').value) { toast('请先选择目标目录'); return; }
+    const minStars = (cfg.organize && cfg.organize.min_stars) || 1;
+    const payload = { target_id: $('m-target').value, source, dir, min_stars: minStars, only_watched: true, subdir: $('m-subdir').value.trim(), confirm: false };
+    try {
+      const r = await runOrganize(payload, `把当前目录已看且 ≥${minStars} 星的视频整理到目标目录？`);
+      if (!r) return;
+      $('m-org-status').textContent = `批次 #${r.batch_id} 已开始`;
+      toast('整理已开始');
+      const b = await pollBatch(r.batch_id);
+      if (b) { $('m-org-status').textContent = `完成：${b.ok_count} 成功，${b.fail_count} 失败`; toast('整理完成'); }
+      loadList().catch(() => {});
+    } catch (e) { toast(e.message, true); }
   };
+  $('m-scan').onclick = async () => {
+    try { await api('/api/scan', { method: 'POST', body: { source } }); toast('扫描已开始'); $('m-org-status').textContent = '正在扫描当前源…'; setTimeout(() => { loadList().catch(() => {}); $('m-org-status').textContent = ''; }, 2000); }
+    catch (e) { toast(e.message, true); }
+  };
+
+  function updateTargetRoot() { const t = targets.find((x) => x.id === $('m-root-target').value); if (t) $('m-target-root').value = t.path; }
   async function saveTargetRoot() {
-    const id = $('m-target').value, p = $('m-target-root').value.trim(); if (!p) return;
-    try { const cur = await api('/api/settings'); const t = cur.targets.find(x => x.id === id); if (t) t.path = p; await api('/api/settings', { method: 'PUT', body: { targets: cur.targets } }); targets = await api('/api/targets'); updateTargetRoot(); toast('目标路径已保存'); } catch (e) { toast(e.message, true); }
+    const id = $('m-root-target').value, p = $('m-target-root').value.trim();
+    if (!p) { toast('请填写目标路径'); return; }
+    try {
+      const nextTargets = targets.map((t) => t.id === id ? Object.assign({}, t, { path: p }) : t);
+      await api('/api/settings', { method: 'PUT', body: { targets: nextTargets } });
+      targets = await api('/api/targets');
+      const labels = { 'm-target': 0, 'm-root-target': 0 };
+      for (const sid of Object.keys(labels)) {
+        const sel = $(sid), cur = sel.value; clear(sel);
+        for (const t of targets) sel.appendChild(el('option', { value: t.id, text: t.name }));
+        sel.value = cur || sel.options[0]?.value || '';
+      }
+      syncTargetSelects(id); updateTargetRoot(); toast('目标路径已保存');
+    } catch (e) { toast(e.message, true); }
   }
   $('m-target-root-browse').onclick = () => {
-    window.RMPathPicker.open({ targetId: $('m-target').value, mode: 'root', initialRel: '', title: '选择目标路径', onChoose: (absP) => { $('m-target-root').value = absP; saveTargetRoot(); } });
+    const t = targets.find((x) => x.id === $('m-root-target').value);
+    if (!t) return;
+    // Browse root container path directly with inline picker via browseDirs/mkdir.
+    pickRootPath($('m-target-root').value.trim(), (absPath) => { $('m-target-root').value = absPath; saveTargetRoot(); });
   };
   $('m-target-root-save').onclick = saveTargetRoot;
-  $('m-scan').onclick = async () => { try { await api('/api/scan', { method: 'POST', body: { source } }); toast('扫描中…'); setTimeout(() => loadList().catch(() => {}), 1500); } catch (e) { toast(e.message, true); } };
 
-  init().catch(e => toast(e.message, true));
+  // Lightweight directory picker for a free root path (used for changing target root).
+  function pickRootPath(rootPath, onChoose) {
+    const RMu = { api, el, clear, toast };
+    let sub = '';
+    const list = el('div', { class: 'dir-list' });
+    const crumb = el('div', { class: 'pathpicker-current muted' });
+    const newName = el('input', { type: 'text', placeholder: '新文件夹名称', class: 'grow' });
+    async function load() {
+      try {
+        const d = await RMu.api('/api/dirs/browse', { method: 'POST', body: { root: rootPath, sub } });
+        rootPath = d.root; crumb.textContent = '当前：' + (d.host_path || d.abs_path);
+        clear(list);
+        if (d.parent || sub) list.appendChild(el('button', { type: 'button', class: 'dir-name-btn', text: '↰ 上一级', onclick: () => { sub = d.parent; load(); } }));
+        for (const dirItem of d.dirs || []) {
+          const row = el('div', { class: 'dir-item' }, [
+            el('button', { type: 'button', class: 'dir-name-btn', text: '📁 ' + dirItem.name, onclick: () => { sub = dirItem.path; load(); } }),
+            el('button', { type: 'button', class: 'small', text: '选择', onclick: () => { close(); onChoose(dirItem.abs_path); } }),
+          ]);
+          list.appendChild(row);
+        }
+        chooseCur.onclick = () => { close(); onChoose(d.abs_path); };
+      } catch (e) { crumb.textContent = e.message; }
+    }
+    const chooseCur = el('button', { type: 'button', text: '选择当前目录' });
+    let close = () => {};
+    const wrap = el('div', { class: 'modal-backdrop', onclick: (e) => { if (e.target === wrap) close(); } }, [
+      el('div', { class: 'modal pathpicker-modal' }, [
+        el('h2', { text: '选择目标路径' }), crumb,
+        el('div', { class: 'toolbar pathpicker-create' }, [
+          newName,
+          el('button', { type: 'button', class: 'small', text: '新建', onclick: async () => {
+            const name = newName.value.trim(); if (!name) return;
+            try { await RMu.api('/api/dirs/mkdir', { method: 'POST', body: { root: rootPath, sub, name } }); newName.value = ''; load(); } catch (e) { toast(e.message, true); }
+          } }),
+        ]),
+        list,
+        el('div', { class: 'modal-actions' }, [
+          el('button', { type: 'button', class: 'ghost', text: '取消', onclick: () => close() }),
+          chooseCur,
+        ]),
+      ]),
+    ]);
+    close = () => wrap.remove();
+    document.body.appendChild(wrap);
+    load();
+  }
+
+  init().catch((e) => toast(e.message, true));
 })();

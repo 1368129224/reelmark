@@ -165,7 +165,7 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
       const staticCC = await page.evaluate(async () => (await fetch('/static/settings.js')).headers.get('cache-control'));
       assert((staticCC || '').includes('no-cache'), 'static assets must be served with no-cache: ' + staticCC);
       const swCode = await (await page.evaluate(async () => await (await fetch('/sw.js')).text()));
-      assert(swCode.includes("reelmark-static-v3") && !swCode.includes('reelmark-shell-v1'), 'service worker must use new network-first cache');
+      assert(swCode.includes("reelmark-static-v4") && !swCode.includes('reelmark-shell-v1'), 'service worker must use new network-first cache');
       await srcInput.evaluate(el => el.blur());
       await page.waitForSelector('.path-dropdown[hidden]', { state: 'attached' });
       const tgtInput = page.locator('#targets-list tbody tr').first().locator('.path-dropdown-host > input');
@@ -195,20 +195,55 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
       await page.waitForFunction(() => document.getElementById('dirty-status').textContent.includes('已保存'), null, { timeout: 5000 });
       assert(fs.readFileSync(cfgPath, 'utf8').includes('# reelmark E2E'), 'settings save dropped top comment');
 
-      // Mobile client: play A? A already moved; scan source and test controls availability.
+      // Mobile PWA: clean home screen, on-demand player sheet and management sheet.
       await page.setViewportSize({ width: 390, height: 844 });
+      execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=green:s=320x180:d=2', '-c:v', 'libvpx-vp9', '-b:v', '200k', path.join(src, '手机测试片.webm')]);
+      await page.evaluate(async (s) => { await fetch('/api/scan', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ source: s }) }); }, 'main');
+      for (let i = 0; i < 30; i++) {
+        const st = await page.evaluate(async () => (await (await fetch('/api/scan/status')).json()).running);
+        if (!st) break;
+        await sleep(200);
+      }
       await page.goto(base + '/m');
-      await page.waitForSelector('#m-seen');
-      const posOk = await page.evaluate(() => document.getElementById('m-seen').getBoundingClientRect().left < document.getElementById('m-organize').getBoundingClientRect().left);
-      assert(posOk, 'mobile 已看 button should be left of organise button');
+      await page.waitForSelector('.m-item');
+      const homeClean = await page.evaluate(() => ({
+        playerHidden: document.getElementById('m-player-modal').hidden,
+        toolsHidden: document.getElementById('m-tools-modal').hidden,
+        rootPathVisible: !!document.getElementById('m-target-root').offsetParent,
+        subdirVisible: !!document.getElementById('m-subdir').offsetParent,
+        chips: document.querySelectorAll('.m-chip').length,
+      }));
+      assert(homeClean.playerHidden && homeClean.toolsHidden && !homeClean.rootPathVisible && !homeClean.subdirVisible && homeClean.chips === 4, 'PWA home screen must only show list essentials: ' + JSON.stringify(homeClean));
+      // Filter chip works
+      await page.click('.m-chip[data-filter="watched"]');
+      await page.waitForTimeout(400);
+      await page.click('.m-chip[data-filter=""]');
+      await page.waitForSelector('.m-item:has-text("手机测试片")');
+      await page.click('.m-item:has-text("手机测试片")');
+      await page.waitForSelector('#m-player-modal:not([hidden]) #m-video:not([hidden])');
+      await page.locator('#m-stars .star-btn').nth(3).click();
+      await page.click('#m-seen');
+      await page.waitForFunction(() => document.getElementById('m-seen').textContent.includes('已看'));
+      await page.click('#m-org-details summary');
       await page.click('#m-newdir');
       await page.waitForSelector('.pathpicker-modal');
       await page.fill('.pathpicker-create input', '手机子目录');
       await page.locator('.pathpicker-modal button', { hasText: '新建并选中' }).last().click();
       await page.waitForFunction(() => document.getElementById('m-subdir').value === '手机子目录');
       assert(pageErrors.length === 0, 'browser JS errors after mobile: ' + pageErrors.join('; '));
+      // Organise current file from player sheet
+      await page.click('#m-organize');
+      await page.waitForSelector('.modal');
+      await page.locator('.modal button').last().click();
+      await page.waitForFunction(() => document.getElementById('m-player-modal').hidden, null, { timeout: 15000 });
+      assert(fs.readdirSync(path.join(target, '手机子目录')).some(n => n.endsWith('.webm')), 'mobile single-item organise should move file into chosen subdir');
+      // Management sheet opens and closes cleanly
+      await page.click('#m-open-tools');
+      await page.waitForSelector('#m-tools-modal:not([hidden])');
+      assert(await page.evaluate(() => !!document.getElementById('m-target-root').offsetParent), 'target root editor available inside management sheet');
+      await page.click('#m-close-tools');
 
-      console.log('E2E PASS: login, play UI, rating, path picker + create, remembered tag/name/target/subdir, focus dropdown (source+target), organise, delete, settings, mobile');
+      console.log('E2E PASS: login, play UI, rating, path picker + create, remembered tag/name/target/subdir, focus dropdown (source+target), organise, delete, settings, PWA clean home + player sheet + organise');
     } finally {
       await browser.close();
     }
