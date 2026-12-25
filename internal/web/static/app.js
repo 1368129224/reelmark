@@ -231,7 +231,7 @@
     const serverName = item.title || '';
     if (serverTag) $('org-tag').value = serverTag;
     else $('org-tag').value = defaultTag(item.rel_path);
-    $('org-name').value = serverName || deriveTitle(item.name);
+    $('org-name').value = serverName && serverName !== '未命名' ? serverName : deriveTitle(item.name);
     updatePlayerButtons(); updatePlayerRating(); renderList();
     if (!serverTag || !serverName) saveOrgMeta();
   }
