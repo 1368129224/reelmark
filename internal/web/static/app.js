@@ -70,6 +70,23 @@
 
   if ($('logout-btn')) $('logout-btn').onclick = async () => { await api('/api/auth/logout', { method: 'POST' }); location.pathname = base + '/login'; };
 
+  function targetSubdirMap() {
+    try { return JSON.parse(localStorage.getItem('rm.targetSubdirs') || '{}') || {}; } catch { return {}; }
+  }
+  function saveWorkspaceTarget(subdir) {
+    const tid = $('org-target') ? $('org-target').value : '';
+    const sub = subdir !== undefined ? subdir : ($('org-subdir') ? $('org-subdir').value : '');
+    localStorage.setItem('rm.target', tid);
+    localStorage.setItem('rm.subdir', sub);
+    const map = targetSubdirMap(); map[tid] = sub;
+    localStorage.setItem('rm.targetSubdirs', JSON.stringify(map));
+  }
+  function restoreWorkspaceTargetSubdir() {
+    if (!$('org-target') || !$('org-subdir')) return;
+    const tid = $('org-target').value, map = targetSubdirMap();
+    $('org-subdir').value = Object.prototype.hasOwnProperty.call(map, tid) ? map[tid] : (localStorage.getItem('rm.subdir') || '');
+  }
+
   async function loadSources() {
     const sources = await api('/api/sources');
     state.sources = sources;
@@ -85,6 +102,7 @@
       for (const t of state.targets) tsel.appendChild(el('option', { value: t.id, text: t.name, selected: t.id === prefs.target }));
       const savedTarget = localStorage.getItem('rm.target');
       if (savedTarget && state.targets.some(t => t.id === savedTarget)) tsel.value = savedTarget;
+      restoreWorkspaceTargetSubdir();
     }
   }
 
@@ -206,9 +224,12 @@
     $('stage-download').href = base + '/api/media/' + item.id + '/stream?download=1';
     $('download-link').href = base + '/api/media/' + item.id + '/stream?download=1';
     $('watched-toggle').disabled = false;
-    localStorage.setItem('rm.name', item.name.replace(/\.[^.]+$/, ''));
-    $('org-tag').value = defaultTag(item.rel_path);
-    $('org-name').value = item.title || deriveTitle(item.name);
+    let rememberedTag = localStorage.getItem('rm.orgTag');
+    if (rememberedTag === null) { rememberedTag = defaultTag(item.rel_path); localStorage.setItem('rm.orgTag', rememberedTag); }
+    let rememberedName = localStorage.getItem('rm.orgName');
+    if (rememberedName === null) { rememberedName = item.title || deriveTitle(item.name); localStorage.setItem('rm.orgName', rememberedName); }
+    $('org-tag').value = rememberedTag;
+    $('org-name').value = rememberedName;
     updatePlayerButtons(); updatePlayerRating(); renderList();
   }
   async function sendProgress(item, player, playing, force = false) {
@@ -269,10 +290,20 @@
     $('watched-toggle').onclick = () => { if (state.current) toggleWatched(state.current); };
     $('prev-btn').onclick = () => moveRelative(-1);
     $('next-btn').onclick = () => moveRelative(1);
-    ['org-tag', 'org-name', 'org-dice'].forEach(id => $(id).addEventListener('input', updatePreview));
-    if ($('org-target')) $('org-target').onchange = () => localStorage.setItem('rm.target', $('org-target').value);
-    const savedName = localStorage.getItem('rm.orgName'); if (savedName) $('org-name').placeholder = '名字（默认取文件名）';
-    $('org-name').addEventListener('change', () => localStorage.setItem('rm.orgName', $('org-name').value));
+    const savedTag = localStorage.getItem('rm.orgTag'), savedName = localStorage.getItem('rm.orgName');
+    if (savedTag !== null) $('org-tag').value = savedTag;
+    if (savedName !== null) $('org-name').value = savedName;
+    $('org-tag').addEventListener('input', () => { localStorage.setItem('rm.orgTag', $('org-tag').value); updatePreview(); });
+    $('org-name').addEventListener('input', () => { localStorage.setItem('rm.orgName', $('org-name').value); updatePreview(); });
+    $('org-dice').addEventListener('input', updatePreview);
+    if ($('org-target')) $('org-target').onchange = () => { localStorage.setItem('rm.target', $('org-target').value); restoreWorkspaceTargetSubdir(); };
+    if ($('org-subdir')) $('org-subdir').addEventListener('input', () => saveWorkspaceTarget($('org-subdir').value));
+    if ($('org-subdir-browse')) $('org-subdir-browse').onclick = () => {
+      if (!window.RMPathPicker || !$('org-target').value) { toast('请先选择目标目录'); return; }
+      window.RMPathPicker.open({ targetId: $('org-target').value, mode: 'subdir', initialRel: $('org-subdir').value, title: '选择或新建目标子目录', onChoose: (rel) => {
+        $('org-subdir').value = rel; saveWorkspaceTarget(rel); toast(rel ? '已选中子目录：' + rel : '已选中目标根目录');
+      } });
+    };
     $('org-dice').checked = localStorage.getItem('rm.dice') === '1';
     $('org-dice').addEventListener('change', () => localStorage.setItem('rm.dice', $('org-dice').checked ? '1' : '0'));
     initTranscodeUI();

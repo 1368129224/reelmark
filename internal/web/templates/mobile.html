@@ -22,18 +22,18 @@
   </div>
   <div class="m-target">
     <select id="m-target"></select>
-    <button id="m-newdir" class="ghost small" type="button">新建子目录</button>
+    <button id="m-newdir" class="ghost small" type="button">选择/新建</button>
     <input id="m-subdir" placeholder="目标子目录（可选）">
     <button id="m-target-settings-toggle" class="ghost small" type="button">设置目标路径</button>
   </div>
   <div id="m-target-settings" class="card" hidden>
     <label style="display:grid;gap:.3rem">当前目标的根路径（容器内）<input id="m-target-root"></label>
-    <div class="toolbar" style="margin-top:.5rem"><button id="m-target-root-save" class="small">保存目标路径</button><span class="muted" style="font-size:.78rem">或到完整「设置」修改</span></div>
+    <div class="toolbar" style="margin-top:.5rem"><button id="m-target-root-browse" class="ghost small" type="button">选择/新建子目录</button><button id="m-target-root-save" class="small">保存目标路径</button><span class="muted" style="font-size:.78rem">或到完整「设置」修改</span></div>
   </div>
   <div class="toolbar" style="justify-content:space-between;margin-top:.5rem"><span id="m-summary" class="muted"></span><button id="m-scan" class="ghost small">扫描当前源</button></div>
   <div id="m-list"></div>
 </div>
 <div id="toast" class="toast" hidden></div>
-<script src="{{.Base}}/static/app.js" defer></script><script src="{{.Base}}/static/mobile.js" defer></script>
+<script src="{{.Base}}/static/app.js" defer></script><script src="{{.Base}}/static/pathpicker.js" defer></script><script src="{{.Base}}/static/mobile.js" defer></script>
 </body>
 </html>

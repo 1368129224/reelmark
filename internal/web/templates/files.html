@@ -68,7 +68,8 @@
         <input id="org-name" type="text" placeholder="名字" aria-label="名字" class="grow">
         <label class="dice-label" title="整理时自动追加 6 位随机后缀"><input id="org-dice" type="checkbox"> 🎲</label>
         <select id="org-target" aria-label="目标目录"></select>
-        <input id="org-subdir" type="text" placeholder="子目录(可选)" class="subdir-input" aria-label="子目录">
+        <input id="org-subdir" type="text" placeholder="子目录(可选)" class="subdir-input" aria-label="子目录" title="可输入或点击右侧按钮选择/新建">
+        <button id="org-subdir-browse" class="ghost small" type="button" title="选择或新建子目录">📁</button>
         <button id="organize-btn" data-m2 type="button">整理</button>
         <button id="delete-btn" data-m2 class="danger" type="button">删除</button>
       </div>
@@ -76,6 +77,6 @@
     </div>
   </section>
 </main>
-<script src="{{.Base}}/static/app.js" defer></script>
+<script src="{{.Base}}/static/app.js" defer></script><script src="{{.Base}}/static/pathpicker.js" defer></script>
 </body>
 </html>

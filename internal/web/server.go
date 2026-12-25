@@ -192,6 +192,7 @@ func (s *Server) routes() {
 	s.mux.Handle("GET /api/organize/batches/{id}", s.requireAuth(http.HandlerFunc(s.handleBatchDetail)))
 	s.mux.Handle("POST /api/organize/batches/{id}/undo", s.requireAuth(s.checkOrigin(http.HandlerFunc(s.handleBatchUndo))))
 	s.mux.Handle("GET /api/targets", s.requireAuth(http.HandlerFunc(s.handleTargets)))
+	s.mux.Handle("GET /api/targets/{id}/subdirs", s.requireAuth(http.HandlerFunc(s.handleTargetSubdirs)))
 	s.mux.Handle("POST /api/targets/{id}/mkdir", s.requireAuth(s.checkOrigin(http.HandlerFunc(s.handleTargetMkdir))))
 	s.mux.Handle("GET /organize", s.authPage(http.HandlerFunc(s.handleOrganizePage)))
 	s.mux.Handle("GET /api/settings", s.requireAuth(http.HandlerFunc(s.handleSettingsGet)))

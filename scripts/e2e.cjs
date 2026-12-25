@@ -63,6 +63,30 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
       await page.click('#scan-btn');
       await page.waitForSelector('.file-row[data-id]', { timeout: 15000 });
       await page.waitForTimeout(300);
+      await page.waitForFunction(() => document.getElementById('org-target').options.length > 0);
+
+      // Path picker: create & select a subdirectory in modal.
+      await page.click('#org-subdir-browse');
+      await page.waitForSelector('.pathpicker-modal');
+      await page.fill('.pathpicker-create input', '记忆子目录');
+      await page.locator('.pathpicker-modal button', { hasText: '新建并选中' }).click();
+      await page.waitForFunction(() => document.getElementById('org-subdir').value === '记忆子目录');
+      assert(fs.existsSync(path.join(target, '记忆子目录')), 'picker-created folder missing on disk');
+
+      // Tag / name / target / subdir persist across reload and selecting another file.
+      await page.fill('#org-tag', '记住Tag');
+      await page.fill('#org-name', '记住名字');
+      await page.selectOption('#org-target', 'lib');
+      await page.reload();
+      await page.waitForSelector('.file-row[data-id]');
+      await page.waitForFunction(() => document.getElementById('org-target').options.length > 0);
+      let mem = await page.evaluate(() => [document.getElementById('org-tag').value, document.getElementById('org-name').value, document.getElementById('org-target').value, document.getElementById('org-subdir').value]);
+      assert(JSON.stringify(mem) === JSON.stringify(['记住Tag', '记住名字', 'lib', '记忆子目录']), 'persisted values mismatch after reload: ' + JSON.stringify(mem));
+      await page.click('.file-row[data-id]:has-text("原片A")');
+      await page.waitForTimeout(250);
+      mem = await page.evaluate(() => [document.getElementById('org-tag').value, document.getElementById('org-name').value, document.getElementById('org-subdir').value]);
+      assert(mem[0] === '记住Tag' && mem[1] === '记住名字' && mem[2] === '记忆子目录', 'selecting another file overwrote remembered tag/name/subdir');
+      await page.fill('#org-subdir', ''); // clear test subdir for root organise assertion below
       // Open root file A.
       await page.click('.file-row[data-id]:has-text("原片A")');
       await page.waitForSelector('#video-player:not([hidden])');
@@ -105,6 +129,16 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
       await page.goto(base + '/settings');
       await page.waitForSelector('#save-settings-btn');
       await page.waitForSelector('#sources-list input');
+      // Settings page target path picker: choose a newly created child directory.
+      await page.locator('.target-root-browse').first().click();
+      await page.waitForSelector('.pathpicker-modal');
+      await page.fill('.pathpicker-create input', '设置页子目录');
+      await page.locator('.pathpicker-modal button', { hasText: '新建并选中' }).click();
+      await page.waitForFunction(() => document.querySelector('.input-with-btn input').value.includes('设置页子目录'));
+      assert(fs.existsSync(path.join(target, '设置页子目录')), 'settings picker folder missing');
+      // Reload without saving so settings test keeps original target root, then save normally.
+      await page.reload();
+      await page.waitForSelector('#sources-list input');
       await page.click('#save-settings-btn');
       await page.waitForFunction(() => document.getElementById('dirty-status').textContent.includes('已保存'), null, { timeout: 5000 });
       assert(fs.readFileSync(cfgPath, 'utf8').includes('# reelmark E2E'), 'settings save dropped top comment');
@@ -115,9 +149,14 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
       await page.waitForSelector('#m-seen');
       const posOk = await page.evaluate(() => document.getElementById('m-seen').getBoundingClientRect().left < document.getElementById('m-organize').getBoundingClientRect().left);
       assert(posOk, 'mobile 已看 button should be left of organise button');
+      await page.click('#m-newdir');
+      await page.waitForSelector('.pathpicker-modal');
+      await page.fill('.pathpicker-create input', '手机子目录');
+      await page.locator('.pathpicker-modal button', { hasText: '新建并选中' }).click();
+      await page.waitForFunction(() => document.getElementById('m-subdir').value === '手机子目录');
       assert(pageErrors.length === 0, 'browser JS errors after mobile: ' + pageErrors.join('; '));
 
-      console.log('E2E PASS: login, play UI, rating, organise modal, delete modal, settings save, mobile layout');
+      console.log('E2E PASS: login, play UI, rating, path picker + create, remembered tag/name/target/subdir, organise, delete, settings, mobile');
     } finally {
       await browser.close();
     }

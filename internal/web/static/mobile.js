@@ -14,10 +14,14 @@
     const ts = $('m-target'); clear(ts);
     for (const t of targets) ts.appendChild(el('option', { value: t.id, text: t.name }));
     const savedT = localStorage.getItem('rm.m.target'); if (savedT && targets.some(t => t.id === savedT)) ts.value = savedT;
-    updateTargetRoot(); loadList();
+    updateTargetRoot(); restoreSubdir(); loadList();
   }
   $('m-source').onchange = () => { source = $('m-source').value; dir = ''; localStorage.setItem('rm.m.source', source); loadList(); };
-  $('m-target').onchange = () => { localStorage.setItem('rm.m.target', $('m-target').value); updateTargetRoot(); };
+  $('m-target').onchange = () => { localStorage.setItem('rm.m.target', $('m-target').value); updateTargetRoot(); restoreSubdir(); };
+  function subdirMap() { try { return JSON.parse(localStorage.getItem('rm.m.subdirs') || '{}') || {}; } catch { return {}; } }
+  function saveSubdir() { const id = $('m-target').value, v = $('m-subdir').value; localStorage.setItem('rm.m.subdir', v); const m = subdirMap(); m[id] = v; localStorage.setItem('rm.m.subdirs', JSON.stringify(m)); }
+  function restoreSubdir() { const m = subdirMap(), id = $('m-target').value; $('m-subdir').value = Object.prototype.hasOwnProperty.call(m, id) ? m[id] : (localStorage.getItem('rm.m.subdir') || ''); }
+  $('m-subdir').addEventListener('input', saveSubdir);
   function updateTargetRoot() { const t = targets.find(x => x.id === $('m-target').value); if (t) $('m-target-root').value = t.path; }
   $('m-target-settings-toggle').onclick = () => { $('m-target-settings').hidden = !$('m-target-settings').hidden; };
 
@@ -96,14 +100,17 @@
       }, 800);
     } catch (e) { toast(e.message, true); }
   };
-  $('m-newdir').onclick = async () => {
-    const name = prompt('在目标目录下新建子目录（可含 / 分层）：'); if (!name || !name.trim()) return;
-    try { const r = await api('/api/targets/' + encodeURIComponent($('m-target').value) + '/mkdir', { method: 'POST', body: { subdir: name } }); $('m-subdir').value = r.path; toast('已创建并选中子目录 ' + r.path); } catch (e) { toast(e.message, true); }
+  $('m-newdir').onclick = () => {
+    window.RMPathPicker.open({ targetId: $('m-target').value, mode: 'subdir', initialRel: $('m-subdir').value, title: '选择或新建目标子目录', onChoose: (rel) => { $('m-subdir').value = rel; saveSubdir(); toast(rel ? '已选子目录：' + rel : '已选目标根目录'); } });
   };
-  $('m-target-root-save').onclick = async () => {
+  async function saveTargetRoot() {
     const id = $('m-target').value, p = $('m-target-root').value.trim(); if (!p) return;
     try { const cur = await api('/api/settings'); const t = cur.targets.find(x => x.id === id); if (t) t.path = p; await api('/api/settings', { method: 'PUT', body: { targets: cur.targets } }); targets = await api('/api/targets'); updateTargetRoot(); toast('目标路径已保存'); } catch (e) { toast(e.message, true); }
+  }
+  $('m-target-root-browse').onclick = () => {
+    window.RMPathPicker.open({ targetId: $('m-target').value, mode: 'root', initialRel: '', title: '选择目标路径', onChoose: (absP) => { $('m-target-root').value = absP; saveTargetRoot(); } });
   };
+  $('m-target-root-save').onclick = saveTargetRoot;
   $('m-scan').onclick = async () => { try { await api('/api/scan', { method: 'POST', body: { source } }); toast('扫描中…'); setTimeout(() => loadList().catch(() => {}), 1500); } catch (e) { toast(e.message, true); } };
 
   init().catch(e => toast(e.message, true));

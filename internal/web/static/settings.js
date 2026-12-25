@@ -60,10 +60,20 @@
       const mkMode = el('select', { onchange: e => { t.mode = e.target.value; markDirty(); } }, [el('option', { value: 'move', text: '移动', selected: t.mode === 'move' }), el('option', { value: 'copy', text: '复制', selected: t.mode === 'copy' })]);
       const mkConflict = el('select', { onchange: e => { t.on_conflict = e.target.value; markDirty(); } }, ['rename', 'suffix', 'skip', 'overwrite'].map(v => el('option', { value: v, text: v, selected: t.on_conflict === v })));
       previewIt();
+      const pathInput = el('input', { value: t.path, oninput: e => { t.path = e.target.value; markDirty(); }, style: 'width:100%;min-width:170px' });
+      const browseBtn = el('button', { type: 'button', class: 'ghost small target-root-browse', 'data-id': t.id, text: '📁 选/建', title: '弹出选择子目录或新建文件夹', onclick: async () => {
+        try {
+          const existing = await api('/api/targets');
+          if (!existing.some(x => x.id === t.id)) { toast('请先在底部点击「保存设置」保存该目标，再选择子目录', true); return; }
+          window.RMPathPicker.open({ targetId: t.id, mode: 'root', initialRel: '', title: '选择目标目录（' + t.name + '）', onChoose: (absP) => {
+            t.path = absP; pathInput.value = absP; markDirty(); toast('已选择目标路径：' + absP + '（点击底部保存生效）');
+          } });
+        } catch (e) { toast(e.message, true); }
+      } });
       tb.appendChild(el('tr', {}, [
         el('td', {}, el('input', { value: t.id, oninput: e => { t.id = e.target.value; markDirty(); }, style: 'width:90px' })),
         el('td', {}, el('input', { value: t.name, oninput: e => { t.name = e.target.value; markDirty(); }, style: 'width:100px' })),
-        el('td', {}, el('input', { value: t.path, oninput: e => { t.path = e.target.value; markDirty(); }, style: 'width:100%;min-width:170px' })),
+        el('td', {}, el('div', { class: 'input-with-btn' }, [pathInput, browseBtn])),
         el('td', {}, mkMode), el('td', {}, mkConflict),
         el('td', {}, [el('input', { value: t.template, oninput: e => { t.template = e.target.value; markDirty(); previewIt(); }, style: 'width:100%;min-width:240px' }), preview]),
         el('td', {}, el('input', { value: t.subdir_template || '', oninput: e => { t.subdir_template = e.target.value; markDirty(); previewIt(); }, style: 'min-width:140px' })),
