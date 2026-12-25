@@ -40,7 +40,12 @@ func (s *Server) handleBrowse(w http.ResponseWriter, r *http.Request) {
 	page, size := 1, 200
 	_ = intParam(q.Get("page"), &page)
 	_ = intParam(q.Get("page_size"), &size)
-	res, err := s.db.Browse(r.Context(), storeBrowseParams(q.Get("source"), q.Get("path"), q.Get("q"), q.Get("filter"), q.Get("sort"), q.Get("dir"), page, size, s.Config().Organize.KeepOrganizedInList))
+	dirPath, derr := cleanBrowseDir(q.Get("path"))
+	if derr != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": derr.Error()})
+		return
+	}
+	res, err := s.db.Browse(r.Context(), storeBrowseParams(q.Get("source"), dirPath, q.Get("q"), q.Get("filter"), q.Get("sort"), q.Get("dir"), page, size, s.Config().Organize.KeepOrganizedInList))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return

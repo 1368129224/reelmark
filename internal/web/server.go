@@ -36,17 +36,19 @@ type Options struct {
 }
 
 type Server struct {
-	mu        sync.RWMutex
-	cfg       *config.Config
-	opts      Options
-	db        *store.Store
-	auth      *auth.Authenticator
-	scanner   *scan.Manager
-	templates *template.Template
-	mux       *http.ServeMux
-	log       *slog.Logger
-	hub       *sseHub
-	baseDir   string
+	mu           sync.RWMutex
+	progressMu   sync.Mutex
+	progressLast map[int64]time.Time
+	cfg          *config.Config
+	opts         Options
+	db           *store.Store
+	auth         *auth.Authenticator
+	scanner      *scan.Manager
+	templates    *template.Template
+	mux          *http.ServeMux
+	log          *slog.Logger
+	hub          *sseHub
+	baseDir      string
 }
 
 func New(opts Options, db *store.Store, cfg *config.Config) (*Server, error) {
@@ -68,7 +70,7 @@ func New(opts Options, db *store.Store, cfg *config.Config) (*Server, error) {
 	s := &Server{
 		cfg: cfg, opts: opts, db: db, auth: au, baseDir: baseDir,
 		log: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
-		hub: newSSEHub(), mux: http.NewServeMux(),
+		hub: newSSEHub(), mux: http.NewServeMux(), progressLast: map[int64]time.Time{},
 	}
 	s.scanner = scan.NewManager(db, s.broadcast)
 	t, err := template.New("reelmark").ParseFS(assets, "templates/*.html")
@@ -154,6 +156,13 @@ func (s *Server) routes() {
 	s.mux.Handle("GET /api/scan/status", s.requireAuth(http.HandlerFunc(s.handleScanStatus)))
 	s.mux.Handle("GET /api/events", s.requireAuth(http.HandlerFunc(s.handleEvents)))
 	s.mux.Handle("GET /api/browse", s.requireAuth(http.HandlerFunc(s.handleBrowse)))
+	s.mux.Handle("GET /api/media/{id}", s.requireAuth(http.HandlerFunc(s.handleMediaGet)))
+	s.mux.Handle("GET /api/media/{id}/stream", s.requireAuth(http.HandlerFunc(s.handleStream)))
+	s.mux.Handle("POST /api/media/{id}/rating", s.requireAuth(s.checkOrigin(http.HandlerFunc(s.handleRating))))
+	s.mux.Handle("POST /api/media/{id}/watched", s.requireAuth(s.checkOrigin(http.HandlerFunc(s.handleSetWatched))))
+	s.mux.Handle("POST /api/media/{id}/progress", s.requireAuth(s.checkOrigin(http.HandlerFunc(s.handleProgress))))
+	s.mux.Handle("POST /api/media/{id}/duration", s.requireAuth(s.checkOrigin(http.HandlerFunc(s.handleMediaDuration))))
+	s.mux.Handle("POST /api/media/batch", s.requireAuth(s.checkOrigin(http.HandlerFunc(s.handleBatch))))
 
 	s.mux.Handle("GET /{$}", s.authPage(http.HandlerFunc(s.handleFilesPage)))
 	s.mux.Handle("GET /files", s.authPage(http.HandlerFunc(s.handleFilesPage)))

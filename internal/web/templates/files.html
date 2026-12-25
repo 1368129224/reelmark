@@ -1,12 +1,80 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>reelmark</title><link rel="stylesheet" href="{{.Base}}/static/app.css"></head>
-<body><header class="topbar"><strong>reelmark</strong><span>库扫描与文件列表</span></header>
-<main class="simple"><label>源 <select id="source">{{range .Sources}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select></label>
-<button id="scan" type="button">重新扫描</button><button id="logout" type="button">退出</button><span id="status" class="muted"></span><ul id="list"></ul></main>
-<script>
-const base='{{.Base}}';
-async function refresh(){const r=await fetch(base+'/api/browse?source='+encodeURIComponent(source.value)+'&page_size=200');const d=await r.json();list.innerHTML='';for(const it of (d.items||[])){const li=document.createElement('li');li.textContent=it.name+' · '+it.size+' B';list.appendChild(li);}status.textContent='共 '+(d.total||0)+' 个文件';}
-source.onchange=refresh;scan.onclick=async()=>{await fetch(base+'/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({source:source.value})});status.textContent='扫描中…';const t=setInterval(async()=>{const s=await (await fetch(base+'/api/scan/status')).json();status.textContent=s.running?('扫描中… '+s.seen):'扫描完成';if(!s.running){clearInterval(t);refresh();}},500);};
-logout.onclick=async()=>{await fetch(base+'/api/auth/logout',{method:'POST'});location.pathname=base+'/login';};refresh();
-</script></body></html>
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>文件工作区 · reelmark</title>
+  <link rel="manifest" href="{{.Base}}/manifest.webmanifest"><meta name="theme-color" content="#2563eb">
+  <link rel="stylesheet" href="{{.Base}}/static/app.css">
+</head>
+<body data-base="{{.Base}}" data-theme="{{.Theme}}">
+<header class="topbar">
+  <a class="brand" href="{{.Base}}/files">reelmark</a>
+  <nav class="nav"><a class="active" href="{{.Base}}/files">工作区</a><a href="{{.Base}}/organize" data-nav="organize">整理中心</a><a href="{{.Base}}/settings" data-nav="settings">设置</a><a href="{{.Base}}/m" target="_blank" rel="noopener">手机版</a></nav>
+  <div class="top-actions"><button id="theme-btn" class="ghost small" type="button" title="切换主题">🌙</button><button id="logout-btn" class="ghost small" type="button">退出</button></div>
+</header>
+<div id="toast" class="toast" role="status" hidden></div>
+<main class="workspace" id="workspace">
+  <aside class="sidebar" id="sidebar">
+    <div class="side-controls">
+      <div class="source-row"><select id="source-select" aria-label="选择源"></select><button id="scan-btn" class="ghost small" type="button">扫描</button></div>
+      <nav id="breadcrumb" class="breadcrumb" aria-label="路径"></nav>
+      <input id="search-input" type="search" placeholder="搜索文件名…  ( / )" autocomplete="off">
+      <div class="two-col">
+        <select id="filter-select" aria-label="筛选"><option value="">全部</option><option value="unwatched">未看</option><option value="watched">已看</option><option value="unrated">未评</option><option value="rated">已评</option><option value="organized">已整理</option><option value="missing">缺失</option></select>
+        <select id="sort-select" aria-label="排序"><option value="name:asc">名称 ↑</option><option value="name:desc">名称 ↓</option><option value="size:desc">大小 ↓</option><option value="size:asc">大小 ↑</option><option value="mtime:desc">最新</option><option value="rating:desc">评分 ↓</option><option value="duration:desc">时长 ↓</option></select>
+      </div>
+      <div class="list-meta"><label><input id="check-all" type="checkbox"> 全选本页</label><span id="list-summary" class="muted"></span></div>
+      <div id="batch-bar" class="batch-bar" hidden>
+        <div><strong id="batch-count">已选 0</strong><button id="batch-clear" class="link-btn" type="button">取消</button></div>
+        <div class="batch-actions">
+          <button data-batch="seen" class="ghost small" type="button">标记已看</button>
+          <button data-batch="unseen" class="ghost small" type="button">标记未看</button>
+          <select id="batch-stars" aria-label="批量评分"><option value="">评分…</option><option value="5">★★★★★</option><option value="4">★★★★</option><option value="3">★★★</option><option value="2">★★</option><option value="1">★</option><option value="0">清除</option></select>
+          <button id="batch-organize" data-m2 class="small" type="button">整理所选</button>
+          <button id="batch-delete" data-m2 class="danger small" type="button">删除</button>
+        </div>
+      </div>
+    </div>
+    <div id="file-list" class="file-list" role="list"></div>
+    <div class="pager"><button id="prev-page" class="ghost small" type="button">上一页</button><span id="page-info" class="muted"></span><button id="next-page" class="ghost small" type="button">下一页</button></div>
+  </aside>
+  <div class="splitter" id="splitter" title="拖动调整分栏宽度"></div>
+  <section class="stage" id="stage">
+    <div class="stage-head">
+      <div><h1 id="now-name">选择一个视频开始</h1><p id="now-meta" class="muted">左侧点击文件名即可播放</p></div>
+      <div class="stage-buttons"><button id="prev-btn" class="ghost small" type="button" title="上一个 (↑)">⏮ 上一个</button><button id="next-btn" class="ghost small" type="button" title="下一个 (↓)">下一个 ⏭</button></div>
+    </div>
+    <div class="player-box" id="player-box">
+      <video id="video-player" controls playsinline preload="metadata" hidden></video>
+      <audio id="audio-player" controls preload="metadata" hidden></audio>
+      <div id="empty-stage" class="empty-stage"><div class="empty-icon">▶</div><p>播放界面支持 5 星打分、已看标记与续播</p></div>
+      <div id="decode-error" class="decode-error" hidden><p>浏览器无法解码这个文件</p><a id="download-link" class="button-link" target="_blank" rel="noopener">下载原文件</a></div>
+    </div>
+    <div class="player-tools">
+      <label>速度 <select id="speed-select"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label>
+      <label><input id="loop-check" type="checkbox"> 循环</label>
+      <button id="fullscreen-btn" class="ghost small" type="button">全屏</button>
+      <a id="stage-download" class="link" download>下载</a>
+      <span class="spacer"></span>
+      <div id="player-stars" class="stars big" aria-label="评分"></div>
+      <button id="watched-toggle" class="ghost" type="button" disabled>未看</button>
+      <button id="transcode-btn" data-m4 class="ghost" type="button" hidden>转码播放</button>
+    </div>
+    <div class="organize-strip">
+      <div class="strip-row">
+        <span id="org-stars" class="stars"></span>
+        <input id="org-tag" type="text" placeholder="tag" aria-label="tag">
+        <input id="org-name" type="text" placeholder="名字" aria-label="名字" class="grow">
+        <label class="dice-label" title="整理时自动追加 6 位随机后缀"><input id="org-dice" type="checkbox"> 🎲</label>
+        <select id="org-target" aria-label="目标目录"></select>
+        <input id="org-subdir" type="text" placeholder="子目录(可选)" class="subdir-input" aria-label="子目录">
+        <button id="organize-btn" data-m2 type="button">整理</button>
+        <button id="delete-btn" data-m2 class="danger" type="button">删除</button>
+      </div>
+      <div class="preview-line">预览：<code id="name-preview">4星-未分类-未命名.mp4</code><span id="scan-status" class="muted"></span></div>
+    </div>
+  </section>
+</main>
+<script src="{{.Base}}/static/app.js" defer></script>
+</body>
+</html>

@@ -17,6 +17,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/1368129224/reelmark/internal/config"
+	"github.com/1368129224/reelmark/internal/naming"
 )
 
 type Media struct {
@@ -397,11 +398,7 @@ func (s *Store) Browse(ctx context.Context, p BrowseParams) (*BrowseResult, erro
 		if err != nil {
 			return nil, err
 		}
-		if strings.Contains(m.RelPath, "_") {
-			m.Title = titleFromName(m.Name)
-		} else {
-			m.Title = strings.TrimSuffix(m.Name, m.Ext)
-		}
+		m.Title = naming.DefaultName(m.Name)
 		items = append(items, m)
 	}
 	if err := rows.Err(); err != nil {
@@ -466,18 +463,13 @@ func escapeLike(s string) string {
 	return r.Replace(s)
 }
 
-func titleFromName(name string) string {
-	stem := strings.TrimSuffix(name, path.Ext(name))
-	return stem
-}
-
 func (s *Store) GetMedia(ctx context.Context, id int64) (Media, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT `+mediaCols+` FROM media WHERE id=?`, id)
 	m, err := scanMedia(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Media{}, ErrNotFound
 	}
-	m.Title = strings.TrimSuffix(m.Name, m.Ext)
+	m.Title = naming.DefaultName(m.Name)
 	return m, err
 }
 

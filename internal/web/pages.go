@@ -7,5 +7,5 @@ import "net/http"
 
 func (s *Server) handleFilesPage(w http.ResponseWriter, _ *http.Request) {
 	cfg := s.Config()
-	s.render(w, http.StatusOK, "files.html", map[string]any{"Base": s.u(""), "Sources": cfg.Sources})
+	s.render(w, http.StatusOK, "files.html", map[string]any{"Base": s.u(""), "Sources": cfg.Sources, "Theme": cfg.UI.Theme})
 }
