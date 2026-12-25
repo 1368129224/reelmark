@@ -39,11 +39,15 @@ make build
 ```bash
 cp docker-compose.yml.example docker-compose.yml
 mkdir -p config data cache
-sudo chown -R 65532:65532 config data cache
-# 生成配置并写入密码（用镜像跑一次 -set-password；先按提示修改 config.toml 的源/目标路径）
+# 先本地构建镜像（compose 默认使用本地构建的 reelmark:latest）
+docker compose build
+# 容器 user 必须与源文件属主一致：若源视频是 zooter(1000) 且权限 0600，
+# 把 compose 里的 user 改为 "1000:1000"，并执行：
+sudo chown -R 1000:1000 config data cache
+# 生成配置并写入密码（自动退出，不启动服务）
 docker compose run --rm --entrypoint /usr/local/bin/reelmark reelmark \
   -config /config/config.toml -data /data -set-password '你的密码'
-# 编辑 ./config/config.toml 的 [[sources]] / [[targets]]，然后在设置页改也行
+# 编辑 ./config/config.toml 的 [[sources]] / [[targets]]（容器内路径），然后启动
 docker compose up -d
 ```
 
@@ -58,7 +62,7 @@ docker build --build-arg INSTALL_FFMPEG=false -t reelmark:slim .
 ```
 
 - `move` 模式与删除需要源目录**可写**；纯 `copy` 模式源目录可挂 `:ro`。
-- 容器以 uid/gid `65532` 运行，挂载目录要允许该用户读写。
+- 镜像默认以 uid/gid `65532` 运行；**media 挂载文件属主若是 `zooter(1000)` 且权限 `0600`/`0700`，必须把 compose 的 `user` 改成 `"1000:1000"`（或相应属主）并同样授权本地 `config/data/cache` 目录**，否则会出现能启动但扫不到/整理不动文件。
 - 容器内路径必须与 `config.toml` 的 `path` 一致；本地路径写绝对路径或相对于 `config.toml` 所在目录的路径。
 - 公网暴露建议放在 Caddy + HTTPS 后（可叠加 Authelia）。本服务自身已有登录鉴权；HTTPS 同时是 PWA 安装的必要条件。
 

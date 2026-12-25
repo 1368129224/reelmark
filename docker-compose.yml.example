@@ -1,12 +1,12 @@
 services:
   reelmark:
-    image: ghcr.io/1368129224/reelmark:latest
-    # 或本地构建（默认包含 ffmpeg；纯直连可设 INSTALL_FFMPEG: "false"）
-    # build:
-    #   context: .
-    #   args:
-    #     INSTALL_FFMPEG: "true"
+    image: reelmark:latest
+    build:                           # 默认本地构建，不依赖远端 GHCR 镜像
+      context: .
+      args:
+        INSTALL_FFMPEG: "true"      # 纯直连可改为 "false" 构建 slim 镜像
     container_name: reelmark
+    # 必须与源文件属主一致（视频若是 zooter:1000、权限 0600，请填 "1000:1000"）
     user: "65532:65532"
     ports:
       - "192.168.1.100:8099:8099"   # 仅局域网；公网走 Caddy + TLS/Authelia
