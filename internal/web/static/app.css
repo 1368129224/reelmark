@@ -84,3 +84,7 @@
 .m-name-row{display:flex;align-items:center;gap:.35rem}
 .m-name-row input{flex:1;min-width:0}
 .m-name-row button{white-space:nowrap;flex:0 0 auto}
+/* Native-ratio maximum-fit video frame & resolution info */
+.res-info{font-size:.82rem;white-space:nowrap;font-variant-numeric:tabular-nums}
+.player-box video{object-fit:contain;display:block;max-width:100%;max-height:100%;margin:auto}
+.m-player video{display:block;max-width:100%;object-fit:contain;margin:0 auto}

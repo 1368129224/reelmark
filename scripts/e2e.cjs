@@ -145,6 +145,15 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
         await sleep(150);
       }
       assert(rating === 5, 'PC star rating did not persist: ' + rating);
+      // Native aspect-ratio fit and resolution info left of speed control.
+      await page.waitForFunction(() => { const t = document.getElementById('res-info').textContent; return t.includes('原始：320×180') && t.includes('当前：320×180'); }, null, { timeout: 5000 });
+      const fitInfo = await page.evaluate(() => {
+        const vr = document.getElementById('video-player').getBoundingClientRect(), br = document.getElementById('player-box').getBoundingClientRect();
+        const rEl = document.getElementById('res-info').getBoundingClientRect(), sp = document.getElementById('speed-select').getBoundingClientRect();
+        return { vratio: vr.width / vr.height, fills: Math.abs(vr.width - br.width) < 4 || Math.abs(vr.height - br.height) < 4, leftOfSpeed: rEl.right <= sp.left + 1, labelPos: document.getElementById('res-info').parentElement.className };
+      });
+      assert(Math.abs(fitInfo.vratio - (320 / 180)) < 0.03 && fitInfo.fills, 'video element must preserve native ratio at max fit: ' + JSON.stringify(fitInfo));
+      assert(fitInfo.leftOfSpeed && fitInfo.labelPos === 'player-tools', 'resolution info must sit left of speed control: ' + JSON.stringify(fitInfo));
       assert((await page.textContent('#name-preview')).startsWith('5星-'), 'single star widget must also drive filename preview');
 
       if (process.env.E2E_TRANSCODE === '1') {

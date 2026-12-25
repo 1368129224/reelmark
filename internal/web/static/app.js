@@ -213,6 +213,28 @@
   let activePlayer = $('video-player');
   function relDirOf(rel) { const s = rel || '', i = s.lastIndexOf('/'); return i >= 0 ? s.slice(0, i) : ''; }
 
+  // Scale the video frame to the largest size preserving native aspect ratio within the player box.
+  function updateVideoFit() {
+    const box = $('player-box'), v = activePlayer;
+    if (!box || !v || v.tagName !== 'VIDEO') return;
+    if (v.hidden || !v.videoWidth || !v.videoHeight) return;
+    const availW = box.clientWidth, availH = box.clientHeight;
+    if (!availW || !availH) return;
+    const scale = Math.min(availW / v.videoWidth, availH / v.videoHeight);
+    v.style.width = `${Math.floor(v.videoWidth * scale)}px`;
+    v.style.height = `${Math.floor(v.videoHeight * scale)}px`;
+  }
+  function updateResInfo() {
+    const elBox = $('res-info');
+    if (!elBox) return;
+    const it = state.current, v = activePlayer;
+    if (!it) { elBox.textContent = '原始：— · 当前：—'; return; }
+    if (it.kind === 'audio') { elBox.textContent = '音频播放'; return; }
+    const curW = v && v.videoWidth ? v.videoWidth : 0, curH = v && v.videoHeight ? v.videoHeight : 0;
+    const origW = (it._nativeW || it.width || curW), origH = (it._nativeH || it.height || curH);
+    elBox.textContent = origW && origH ? `原始：${origW}×${origH} · 当前：${curW || origW}×${curH || origH}` : '原始：— · 当前：—';
+  }
+
   function selectMedia(item, autoplay = true) {
     if (!item || item.kind !== 'video' && item.kind !== 'audio') { toast('该文件类型不能内嵌播放'); return; }
     if (item.status === 'missing') { toast('源文件缺失，请重新扫描或检查挂载', true); return; }
@@ -232,12 +254,18 @@
     state.current = item; state.lastProgressSent = 0;
     $('empty-stage').hidden = true; $('decode-error').hidden = true;
     activePlayer.hidden = false; activePlayer.dataset.mediaId = String(item.id);
+    activePlayer.style.width = ''; activePlayer.style.height = '';
     activePlayer.src = base + '/api/media/' + item.id + '/stream';
     activePlayer.load();
     activePlayer.dataset.started = '0';
+    updateResInfo();
     activePlayer.onloadedmetadata = () => {
+      if (activePlayer.tagName === 'VIDEO' && activePlayer.src.indexOf('variant=') === -1 && activePlayer.videoWidth) {
+        item._nativeW = activePlayer.videoWidth; item._nativeH = activePlayer.videoHeight;
+      }
       api('/api/media/' + item.id + '/duration', { method: 'POST', body: { duration: activePlayer.duration || 0, width: activePlayer.videoWidth || 0, height: activePlayer.videoHeight || 0 } }).catch(() => {});
       if (item.position > 0 && activePlayer.duration && item.position < activePlayer.duration - 5) activePlayer.currentTime = item.position;
+      updateVideoFit(); updateResInfo();
     };
     activePlayer.onplaying = () => { activePlayer.dataset.started = '1'; sendProgress(item, activePlayer, true); };
     activePlayer.ontimeupdate = () => { const now = Date.now(); if (now - state.lastProgressSent > 5000) { state.lastProgressSent = now; sendProgress(item, activePlayer, false); } };
@@ -341,6 +369,9 @@
     $('speed-select').onchange = () => { activePlayer.playbackRate = Number($('speed-select').value); };
     $('loop-check').onchange = () => { $('video-player').loop = $('loop-check').checked; $('audio-player').loop = $('loop-check').checked; };
     $('fullscreen-btn').onclick = () => { if ($('player-box').requestFullscreen) $('player-box').requestFullscreen(); };
+    if (typeof ResizeObserver !== 'undefined' && $('player-box')) new ResizeObserver(() => updateVideoFit()).observe($('player-box'));
+    window.addEventListener('resize', updateVideoFit);
+    document.addEventListener('fullscreenchange', updateVideoFit);
     $('watched-toggle').onclick = () => { if (state.current) toggleWatched(state.current); };
     $('prev-btn').onclick = () => moveRelative(-1);
     $('next-btn').onclick = () => moveRelative(1);

@@ -77,7 +77,7 @@
     items = (data.items || []).filter((it) => it.status !== 'missing');
     dirs = data.dirs || [];
     renderBreadcrumb(); renderList();
-    $('m-summary').textContent = (data.total || items.length) + ' 个';
+    $('m-summary').textContent = `${data.total || items.length} 个`;
   }
 
   function renderBreadcrumb() {
@@ -147,7 +147,9 @@
     active.onloadedmetadata = () => {
       api(`/api/media/${it.id}/duration`, { method: 'POST', body: { duration: active.duration || 0, width: active.videoWidth || 0, height: active.videoHeight || 0 } }).catch(() => {});
       if (it.position > 0 && it.position < active.duration - 5) active.currentTime = it.position;
+      fitMobileVideo();
     };
+    $('m-video').style.width = ''; $('m-video').style.height = '';
     active.onerror = () => { $('m-play-error').hidden = false; $('m-download').href = `${base}/api/media/${it.id}/stream?download=1`; };
     active.play().catch(() => {});
 
@@ -163,7 +165,20 @@
     $('m-download').href = `${base}/api/media/${it.id}/stream?download=1`;
     updateSeenBtn(); renderStars(); updatePreview(); renderList();
     $('m-player-modal').hidden = false;
+    setTimeout(fitMobileVideo, 50);
   }
+
+  // Fit mobile video inside sheet width & height cap while preserving original aspect ratio.
+  function fitMobileVideo() {
+    const v = $('m-video');
+    if ($('m-player-modal').hidden || v.hidden || !v.videoWidth || !v.videoHeight) return;
+    const availW = v.parentElement.clientWidth || window.innerWidth - 40;
+    const maxH = Math.round(window.innerHeight * 0.46);
+    const scale = Math.min(availW / v.videoWidth, maxH / v.videoHeight);
+    v.style.width = `${Math.floor(v.videoWidth * scale)}px`;
+    v.style.height = `${Math.floor(v.videoHeight * scale)}px`;
+  }
+  window.addEventListener('resize', fitMobileVideo);
 
   function closePlayer() {
     clearTimeout(orgMetaTimer);
@@ -365,14 +380,14 @@
   // Lightweight directory picker for a free root path (used for changing target root).
   function pickRootPath(rootPath, onChoose) {
     const RMu = { api, el, clear, toast };
-    let sub = '';
+    let root = rootPath, sub = '';
     const list = el('div', { class: 'dir-list' });
     const crumb = el('div', { class: 'pathpicker-current muted' });
     const newName = el('input', { type: 'text', placeholder: '新文件夹名称', class: 'grow' });
     async function load() {
       try {
-        const d = await RMu.api('/api/dirs/browse', { method: 'POST', body: { root: rootPath, sub } });
-        rootPath = d.root; crumb.textContent = `当前：${d.host_path || d.abs_path}`;
+        const d = await RMu.api('/api/dirs/browse', { method: 'POST', body: { root, sub } });
+        root = d.root; crumb.textContent = `当前：${d.host_path || d.abs_path}`;
         clear(list);
         if (d.parent || sub) list.appendChild(el('button', { type: 'button', class: 'dir-name-btn', text: '↰ 上一级', onclick: () => { sub = d.parent; load(); } }));
         for (const dirItem of d.dirs || []) {
@@ -394,7 +409,7 @@
           newName,
           el('button', { type: 'button', class: 'small', text: '新建', onclick: async () => {
             const name = newName.value.trim(); if (!name) return;
-            try { await RMu.api('/api/dirs/mkdir', { method: 'POST', body: { root: rootPath, sub, name } }); newName.value = ''; load(); } catch (e) { toast(e.message, true); }
+            try { await RMu.api('/api/dirs/mkdir', { method: 'POST', body: { root, sub, name } }); newName.value = ''; load(); } catch (e) { toast(e.message, true); }
           } }),
         ]),
         list,
