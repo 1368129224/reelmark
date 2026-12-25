@@ -65,6 +65,8 @@
 | GET | `/api/organize/batches/{id}` | — | `{batch, items:[{media_id,src_path,dst_path,size,error,undone_at}]}` |
 | POST | `/api/organize/batches/{id}/undo` | — | `{ok:true, restored:10, failed:[{dst,error}]}` |
 | GET | `/api/targets` | — | `[{id,name,path,mode,on_conflict,template,subdir_template,exists}]` |
+| POST | `/api/dirs/browse` | `{"root":"/media/source1","sub":""}` | 列出任意设置路径下的子目录 `{root,path,abs_path,parent,dirs:[...]}`（跳过符号链接） |
+| POST | `/api/dirs/mkdir` | `{"root":"/media/source1","sub":"新建/子目录"}` | 在设置路径下新建子目录并返回 `{"ok":true,"path":...,"abs_path":...}` |
 | GET | `/api/targets/{id}/subdirs?path=<rel>` | `path` 为相对目标根的子目录（默认根） | `{target_id, path, parent, abs_path, dirs:[{name,path,abs_path}]}`（跳过符号链接和文件） |
 | POST | `/api/targets/{id}/mkdir` | `{"subdir":"2024/走光"}` | `{"ok":true,"path":"2024/走光","abs_path":"…/2024/走光"}` |
 

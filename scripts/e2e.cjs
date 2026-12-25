@@ -69,7 +69,7 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
       await page.click('#org-subdir-browse');
       await page.waitForSelector('.pathpicker-modal');
       await page.fill('.pathpicker-create input', '记忆子目录');
-      await page.locator('.pathpicker-modal button', { hasText: '新建并选中' }).click();
+      await page.locator('.pathpicker-modal button', { hasText: '新建并选中' }).last().click();
       await page.waitForFunction(() => document.getElementById('org-subdir').value === '记忆子目录');
       assert(fs.existsSync(path.join(target, '记忆子目录')), 'picker-created folder missing on disk');
 
@@ -129,12 +129,29 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
       await page.goto(base + '/settings');
       await page.waitForSelector('#save-settings-btn');
       await page.waitForSelector('#sources-list input');
+      // Focus-triggered inline dropdown on source and target path inputs.
+      const srcInput = page.locator('#sources-list tbody tr').first().locator('input').nth(2);
+      await srcInput.focus();
+      await page.waitForSelector('.path-dropdown:not([hidden])');
+      await page.waitForFunction(() => document.querySelectorAll('.path-dropdown .dir-item').length > 0);
+      assert((await page.locator('.path-dropdown .dir-name-btn').count()) > 0, 'source focus dropdown should list subdirectories');
+      await srcInput.evaluate(el => el.blur());
+      await page.waitForSelector('.path-dropdown[hidden]', { state: 'attached' });
+      const tgtInput = page.locator('#targets-list tbody tr').first().locator('.path-dropdown-host > input');
+      await tgtInput.focus();
+      await page.waitForSelector('.path-dropdown:not([hidden])');
+      await tgtInput.fill('.path-dropdown-create-does-not-exist');
+      await page.waitForSelector('.path-dropdown .fail-text:not(:empty)');
+      await tgtInput.fill(target);
+      await page.waitForFunction(() => document.querySelectorAll('.path-dropdown .dir-item').length > 0);
+      await tgtInput.evaluate(el => el.blur());
+
       // Settings page target path picker: choose a newly created child directory.
       await page.locator('.target-root-browse').first().click();
       await page.waitForSelector('.pathpicker-modal');
-      await page.fill('.pathpicker-create input', '设置页子目录');
-      await page.locator('.pathpicker-modal button', { hasText: '新建并选中' }).click();
-      await page.waitForFunction(() => document.querySelector('.input-with-btn input').value.includes('设置页子目录'));
+      await page.fill('.pathpicker-modal .pathpicker-create input', '设置页子目录');
+      await page.locator('.pathpicker-modal button', { hasText: '新建并选中' }).last().click();
+      await page.waitForFunction(() => document.querySelector('#targets-list .path-dropdown-host > input').value.includes('设置页子目录'));
       assert(fs.existsSync(path.join(target, '设置页子目录')), 'settings picker folder missing');
       // Reload without saving so settings test keeps original target root, then save normally.
       await page.reload();
@@ -152,11 +169,11 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
       await page.click('#m-newdir');
       await page.waitForSelector('.pathpicker-modal');
       await page.fill('.pathpicker-create input', '手机子目录');
-      await page.locator('.pathpicker-modal button', { hasText: '新建并选中' }).click();
+      await page.locator('.pathpicker-modal button', { hasText: '新建并选中' }).last().click();
       await page.waitForFunction(() => document.getElementById('m-subdir').value === '手机子目录');
       assert(pageErrors.length === 0, 'browser JS errors after mobile: ' + pageErrors.join('; '));
 
-      console.log('E2E PASS: login, play UI, rating, path picker + create, remembered tag/name/target/subdir, organise, delete, settings, mobile');
+      console.log('E2E PASS: login, play UI, rating, path picker + create, remembered tag/name/target/subdir, focus dropdown (source+target), organise, delete, settings, mobile');
     } finally {
       await browser.close();
     }

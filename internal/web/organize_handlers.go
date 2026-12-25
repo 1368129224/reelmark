@@ -8,9 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"path"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -233,49 +231,17 @@ func (s *Server) handleTargetSubdirs(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "目标不存在"})
 		return
 	}
-	rel, err := cleanBrowseDir(r.URL.Query().Get("path"))
+	_, abs, rel, err := s.resolveBrowseDirs(browseDirsInput{Root: t.Path, Sub: r.URL.Query().Get("path")})
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	root := configTargetPath(s.opts.ConfigPath, t.Path)
-	abs, err := naming.SafeJoin(root, rel)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
-	}
-	entries, err := os.ReadDir(abs) // #nosec G304 -- SafeJoin confined to configured target root
+	dirs, err := s.listBrowseDirs(configTargetPath(s.opts.ConfigPath, t.Path), abs, rel)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "读取目录失败: " + err.Error()})
 		return
 	}
-	type dirEntry struct {
-		Name    string `json:"name"`
-		Path    string `json:"path"`
-		AbsPath string `json:"abs_path"`
-	}
-	dirs := []dirEntry{}
-	for _, e := range entries {
-		if len(dirs) >= 1000 {
-			break
-		}
-		// Only real directories; skip symlinks so browsing never leaves the target root.
-		if e.Type()&os.ModeSymlink != 0 || !e.IsDir() {
-			continue
-		}
-		relDir := e.Name()
-		absDir := filepath.Join(abs, e.Name())
-		if rel != "" {
-			relDir = rel + "/" + e.Name()
-		}
-		dirs = append(dirs, dirEntry{Name: e.Name(), Path: filepath.ToSlash(relDir), AbsPath: absDir})
-	}
-	sort.Slice(dirs, func(i, j int) bool { return strings.ToLower(dirs[i].Name) < strings.ToLower(dirs[j].Name) })
-	parent := path.Dir(rel)
-	if rel == "" || parent == "." {
-		parent = ""
-	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"target_id": t.ID, "path": rel, "abs_path": abs, "parent": parent, "dirs": dirs,
+		"target_id": t.ID, "path": rel, "abs_path": abs, "parent": browseParent(rel), "dirs": dirs,
 	})
 }

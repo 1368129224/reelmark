@@ -6,14 +6,14 @@
 <div id="toast" class="toast" hidden></div>
 <main class="page">
   <div id="settings-errors" class="card fail-text" hidden></div>
-  <section class="card"><div class="section-title"><h2>源路径</h2><div><button id="test-paths-btn" class="ghost small">测试全部路径</button> <button id="add-source-btn" class="small">+ 添加源</button></div></div><p class="muted">删除源后保存会将其移出列表；源路径填容器内路径（如 <code>/media/source1</code>）。</p><div id="sources-list" class="table-wrap"></div><div id="path-test-result" class="muted"></div></section>
-  <section class="card"><div class="section-title"><h2>整理目标路径</h2><button id="add-target-btn" class="small">+ 添加目标</button></div><p class="muted">mode 选择移动或复制；模板支持 <code>{{"{{ .Stars }}"}}</code>、<code>{{"{{ .Tag }}"}}</code>、<code>{{"{{ .Name }}"}}</code>、<code>{{"{{ .Date }}"}}</code> 等。</p><div id="targets-list" class="table-wrap"></div></section>
+  <section class="card"><div class="section-title"><h2>源路径</h2><div><button id="test-paths-btn" class="ghost small">测试全部路径</button> <button id="add-source-btn" class="small">+ 添加源</button></div></div><p class="muted">删除源后保存会将其移出列表；源路径填容器内路径（如 <code>/media/source1</code>）；输入框获得焦点时会在下方弹出子路径供快速选择或新建。</p><div id="sources-list" class="table-wrap"></div><div id="path-test-result" class="muted"></div></section>
+  <section class="card"><div class="section-title"><h2>整理目标路径</h2><button id="add-target-btn" class="small">+ 添加目标</button></div><p class="muted">mode 选择移动或复制；命名模板支持 <code>{{"{{ .Stars }}"}}</code>、<code>{{"{{ .Tag }}"}}</code>、<code>{{"{{ .Name }}"}}</code>、<code>{{"{{ .Date }}"}}</code> 等；<b>子目录模板</b>用于整理时按文件信息自动建子文件夹（如 <code>{{"{{ .Date }}"}}/{{"{{ .Tag }}"}}</code>），留空则全放目标根目录。</p><div id="targets-list" class="table-wrap"></div></section>
   <section class="card"><h2>整理与播放</h2><div id="organize-playback-fields" class="grid-form"></div></section>
   <section class="card"><h2>扫描与界面</h2><div id="scan-ui-fields" class="grid-form"></div></section>
   <section class="card"><h2>转码（预留，默认关闭）</h2><div id="transcode-fields" class="grid-form"></div></section>
   <section class="card"><h2>账号与安全</h2><div class="grid-form"><label>用户名<input id="auth-username"></label><label>当前密码（改密码用）<input id="old-pass" type="password" autocomplete="current-password"></label><label>新密码（至少 8 位）<input id="new-pass" type="password" autocomplete="new-password"></label></div><div class="toolbar" style="margin-top:.8rem"><button id="change-pass-btn" class="ghost">修改密码</button></div></section>
   <div class="card" style="position:sticky;bottom:.8rem;display:flex;justify-content:space-between;align-items:center;box-shadow:0 8px 24px #0002"><span id="dirty-status" class="muted">所有修改都会保留配置注释并热生效</span><div><button id="reload-btn" class="ghost" style="margin-right:.5rem">放弃更改</button><button id="save-settings-btn">保存设置</button></div></div>
 </main>
-<script src="{{.Base}}/static/app.js" defer></script><script src="{{.Base}}/static/pathpicker.js" defer></script><script src="{{.Base}}/static/settings.js" defer></script>
+<script src="{{.Base}}/static/app.js" defer></script><script src="{{.Base}}/static/pathpicker.js" defer></script><script src="{{.Base}}/static/pathdropdown.js" defer></script><script src="{{.Base}}/static/settings.js" defer></script>
 </body>
 </html>
