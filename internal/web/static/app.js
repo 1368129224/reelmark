@@ -6,7 +6,7 @@
   const state = {
     sources: [], targets: [], items: [], dirs: [], source: localStorage.getItem('rm.source') || '',
     dir: '', q: '', filter: '', sort: 'name', order: 'asc', page: 1, pageSize: 200, total: 0,
-    current: null, checked: new Set(), orgStars: 4, lastProgressSent: 0, scanning: false, orgMetaTimer: null,
+    current: null, checked: new Set(), lastProgressSent: 0, scanning: false, orgMetaTimer: null,
   };
   const prefs = JSON.parse(localStorage.getItem('rm.prefs') || '{}');
   if (prefs.sort) { state.sort = prefs.sort; state.order = prefs.order || 'asc'; }
@@ -34,13 +34,24 @@
     clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, 3500);
   }
   async function api(path, opts = {}) {
-    const o = Object.assign({ credentials: 'same-origin', headers: {} }, opts);
+    const o = Object.assign({ credentials: 'same-origin' }, opts);
+    o.headers = Object.assign({ Accept: 'application/json' }, opts && opts.headers ? opts.headers : {});
     if (o.body && typeof o.body !== 'string') { o.headers['Content-Type'] = 'application/json'; o.body = JSON.stringify(o.body); }
     const r = await fetch(base + path, o);
-    if (r.status === 401) { location.pathname = base + '/login'; throw new Error('未登录'); }
-    let data = {};
-    try { data = await r.json(); } catch { data = { error: await r.text().catch(() => '') }; }
-    if (!r.ok) { const err = new Error(data.error || ('HTTP ' + r.status)); err.data = data; err.status = r.status; throw err; }
+    const text = await r.text().catch(() => '');
+    let data = null, parsed = false;
+    try { data = JSON.parse(text); parsed = data !== null && typeof data === 'object'; } catch { parsed = false; }
+    // Reelmark's own auth guard returns JSON {error:"unauthorized"}; anything else (HTML login
+    // page, gateway redirect, proxy error page) must not be mistaken for a successful payload.
+    if (r.status === 401 && parsed && data.error === 'unauthorized') {
+      if (!location.pathname.endsWith('/login')) location.pathname = base + '/login';
+      throw new Error('请先登录');
+    }
+    if (!r.ok) {
+      const msg = parsed && data.error ? data.error : (r.status === 401 || r.redirected ? '网关登录已过期，请刷新页面重新登录' : 'HTTP ' + r.status);
+      const err = new Error(msg); err.data = parsed ? data : {}; err.status = r.status; throw err;
+    }
+    if (r.redirected || !parsed) throw new Error('接口返回了非 JSON 内容（可能网关会话已过期），请刷新页面重试');
     return data;
   }
   function fmtSize(n) { if (!n) return '0 B'; const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; } return n.toFixed(i ? 1 : 0) + ' ' + u[i]; }
@@ -192,6 +203,8 @@
   async function toggleWatched(item, explicit) {
     const next = explicit !== undefined ? explicit : !item.watched;
     const old = item.watched; item.watched = next; if (!next) item.position = 0;
+    // Flush pending tag/name edits immediately so marking watched persists them right away.
+    if (state.current && state.current.id === item.id) flushOrgMeta(item);
     renderList(); updatePlayerButtons();
     try { await api('/api/media/' + item.id + '/watched', { method: 'POST', body: { watched: next } }); }
     catch (e) { item.watched = old; renderList(); toast(e.message, true); }
@@ -235,7 +248,6 @@
     else $('org-tag').value = defaultTag(item.rel_path);
     $('org-name').value = serverName && serverName !== '未命名' ? serverName : deriveTitle(item.name);
     updatePlayerButtons(); updatePlayerRating(); renderList();
-    if (!serverTag || !serverName) saveOrgMeta();
   }
   async function sendProgress(item, player, playing, force = false) {
     if (!player.dataset.mediaId) return;
@@ -250,35 +262,36 @@
     if (!state.current) return;
     const b = $('watched-toggle'); b.textContent = state.current.watched ? '已看 ✓' : (state.current.position > 0 ? '在看 · 标已看' : '标为已看');
   }
+  // Single star widget for the current file: updates server `rating` and the filename preview.
   function updatePlayerRating() {
     if (!state.current) return;
-    clear($('player-stars'));
-    $('player-stars').replaceChildren(...starsNode(state.current.rating, (s) => rateItem(state.current, s), true).childNodes);
+    const os = $('org-stars');
+    if (os) { clear(os); os.replaceChildren(...starsNode(state.current.rating, (s) => rateItem(state.current, s)).childNodes); }
     updatePreview();
   }
 
   function updatePreview() {
-    const n = Math.max(1, Math.min(5, state.orgStars || 4));
+    const n = state.current && state.current.rating >= 1 ? state.current.rating : 4;
     const tag = $('org-tag') ? ($('org-tag').value.trim() || '未分类') : '未分类';
     const name = $('org-name') ? ($('org-name').value.trim() || '未命名') : '未命名';
     const ext = state.current ? state.current.ext : '.mp4';
     const dice = $('org-dice') && $('org-dice').checked ? '-xxxxxx' : '';
     if ($('name-preview')) $('name-preview').textContent = n + '星-' + tag + '-' + name + dice + ext;
-    const os = $('org-stars');
-    if (os) { clear(os); os.replaceChildren(...starsNode(n, (s) => { state.orgStars = s || 4; updatePreview(); saveOrgMeta(); }).childNodes); }
   }
 
+  function orgMetaBody(item) {
+    return { tag: $('org-tag').value.trim() || defaultTag(item.rel_path), name: $('org-name').value.trim() || deriveTitle(item.name), suffix: !!($('org-dice') && $('org-dice').checked) };
+  }
+  function flushOrgMeta(item) {
+    clearTimeout(state.orgMetaTimer);
+    if (!item) return;
+    api('/api/media/' + item.id + '/org-meta', { method: 'POST', body: orgMetaBody(item) }).catch(e => toast(e.message, true));
+  }
   function saveOrgMeta() {
     const item = state.current;
     if (!item || !$('org-tag') || !$('org-name')) return;
     clearTimeout(state.orgMetaTimer);
-    state.orgMetaTimer = setTimeout(async () => {
-      const cur = state.current;
-      if (!cur || cur.id !== item.id) return;
-      const body = { tag: $('org-tag').value.trim() || defaultTag(cur.rel_path), name: $('org-name').value.trim() || deriveTitle(cur.name), stars: state.orgStars, suffix: !!($('org-dice') && $('org-dice').checked) };
-      // Only persist once user has interacted or file already has server meta; avoids overwriting on auto-select.
-      try { await api('/api/media/' + item.id + '/org-meta', { method: 'POST', body }); } catch (e) { toast(e.message, true); }
-    }, 400);
+    state.orgMetaTimer = setTimeout(() => flushOrgMeta(item), 350);
   }
 
   // Batch & toolbar events
@@ -354,7 +367,20 @@
     }, 1200);
   }
 
-  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register(base + '/sw.js', { scope: base + '/' }).catch(() => {});
+  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+    // Purge legacy cache-first shell caches that served stale JS after deployments.
+    if (window.caches && window.caches.keys) {
+      window.caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('reelmark-shell-')).map(k => window.caches.delete(k)))).catch(() => {});
+    }
+    navigator.serviceWorker.register(base + '/sw.js', { scope: base + '/', updateViaCache: 'none' }).then(reg => reg.update()).catch(() => {});
+    let swReloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (swReloaded || sessionStorage.getItem('rm.swReloaded')) return;
+      swReloaded = true;
+      try { sessionStorage.setItem('rm.swReloaded', '1'); } catch {}
+      location.reload();
+    });
+  }
 
   if (body.classList.contains('workspace') || $('workspace')) {
     document.addEventListener('keydown', e => {
@@ -391,7 +417,7 @@
     if (!ids.length) { toast('请先选择文件'); return; }
     const single = ids.length === 1;
     const payload = { target_id: $('org-target').value, ids, subdir: $('org-subdir').value.trim(), suffix: $('org-dice').checked, confirm: false };
-    if (single) { payload.stars = state.orgStars; payload.tag = $('org-tag').value.trim(); payload.name = $('org-name').value.trim(); }
+    if (single) { payload.stars = (state.current.rating >= 1 ? state.current.rating : 4); payload.tag = $('org-tag').value.trim(); payload.name = $('org-name').value.trim(); }
     try {
       let res;
       try { res = await api('/api/organize/run', { method: 'POST', body: payload }); }
@@ -446,7 +472,8 @@
     async function initTranscodeUI() {
     try {
       const s = await api('/api/settings');
-      if (s.transcode && s.transcode.enabled) { $('transcode-btn').hidden = false; $('transcode-profile').hidden = false; $('decode-transcode-btn').hidden = false; }
+      const tc = (s.config || s).transcode || {};
+      if (tc.enabled && $('transcode-btn')) { $('transcode-btn').hidden = false; $('transcode-profile').hidden = false; $('decode-transcode-btn').hidden = false; }
       else { $('decode-transcode-btn').hidden = true; }
     } catch { /* not configured */ }
     if ($('transcode-btn')) $('transcode-btn').onclick = () => startTranscode($('transcode-profile').value);

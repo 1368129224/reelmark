@@ -30,15 +30,16 @@ func (s *Server) handleManifest(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) handleServiceWorker(w http.ResponseWriter, _ *http.Request) {
 	base := s.u("")
-	js := fmt.Sprintf(`const CACHE='reelmark-shell-v1';
+	js := fmt.Sprintf(`const CACHE='reelmark-static-v3';
 const SHELL=%s;
 self.addEventListener('install',e=>{self.skipWaiting();e.waitUntil(caches.open(CACHE).then(c=>c.addAll(SHELL)).catch(()=>{}));});
-self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==CACHE).map(k=>caches.delete(k)))));self.clients.claim();});
+self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim()));});
 self.addEventListener('fetch',e=>{
  const r=e.request; if(r.method!=='GET'||r.headers.has('range'))return;
  const u=new URL(r.url); if(u.origin!==location.origin)return;
  if(u.pathname.startsWith(%q+'/api/')||r.mode==='navigate'||u.pathname.endsWith('/manifest.webmanifest'))return;
- if(u.pathname.startsWith(%q+'/static/')){e.respondWith(caches.match(r).then(c=>c||fetch(r).then(res=>{const copy=res.clone();caches.open(CACHE).then(cc=>cc.put(r,copy));return res;})));}
+ // Network-first for static assets: offline falls back to cache, online always gets current code.
+ if(u.pathname.startsWith(%q+'/static/')){e.respondWith(fetch(r).then(res=>{if(res.ok){const copy=res.clone();caches.open(CACHE).then(cc=>cc.put(r,copy));}return res;}).catch(()=>caches.match(r)));}
 });
 `, jsArray(base+"/static/app.css", base+"/static/organize.js"), base, base)
 	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")

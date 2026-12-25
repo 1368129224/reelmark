@@ -79,6 +79,7 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
       await page.waitForSelector('#video-player:not([hidden])');
       await page.fill('#org-tag', '服务端分类');
       await page.fill('#org-name', '服务端名称');
+      assert(await page.evaluate(() => document.querySelectorAll('#player-stars').length === 0 && document.querySelectorAll('.organize-strip .stars').length === 1 && document.querySelectorAll('.player-tools .stars').length === 0), 'duplicate star widgets in workspace');
       await page.locator('#org-stars .star-btn').nth(3).click();
       await page.click('#watched-toggle');
       await page.waitForTimeout(700);
@@ -87,7 +88,7 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
         srv = await page.evaluate(async () => {
           const b = await (await fetch('/api/browse?source=main')).json();
           const it = b.items.find(i => i.name.includes('原片A'));
-          return [it.watched, it.org_tag, it.title, it.org_stars];
+          return [it.watched, it.org_tag, it.title, it.rating];
         });
         if (JSON.stringify(srv) === JSON.stringify([true, '服务端分类', '服务端名称', 4])) break;
         await sleep(200);
@@ -108,9 +109,15 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
       await page.click('.file-row[data-id]:has-text("原片A")');
       await page.waitForSelector('#video-player:not([hidden])');
       await page.waitForTimeout(400);
-      await page.locator('#player-stars .star-btn').nth(4).click();
-      const rating = await page.evaluate(async () => { const b = await (await fetch('/api/browse?source=main')).json(); return b.items.find(i => i.name.includes('原片A')).rating; });
+      await page.locator('#org-stars .star-btn').nth(4).click();
+      let rating = 0;
+      for (let i = 0; i < 20; i++) {
+        rating = await page.evaluate(async () => { const b = await (await fetch('/api/browse?source=main')).json(); return b.items.find(i => i.name.includes('原片A')).rating; });
+        if (rating === 5) break;
+        await sleep(150);
+      }
       assert(rating === 5, 'PC star rating did not persist: ' + rating);
+      assert((await page.textContent('#name-preview')).startsWith('5星-'), 'single star widget must also drive filename preview');
 
       if (process.env.E2E_TRANSCODE === '1') {
         await page.click('#transcode-btn');
@@ -154,6 +161,11 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
       assert((await page.locator('.path-dropdown .dir-name-btn').count()) > 0, 'source focus dropdown should list subdirectories');
       const hostHint = await page.locator('.path-display > .host-path-hint:not([hidden])').first().textContent().catch(() => '');
       assert(!hostHint || hostHint.includes('宿主机：'), 'host path hint should be present: ' + hostHint);
+      assert(await page.evaluate(() => [...document.querySelectorAll('.path-dropdown-host')].every(h => h.querySelectorAll(':scope > .path-dropdown').length === 1)), 'each path input must have exactly one dropdown panel');
+      const staticCC = await page.evaluate(async () => (await fetch('/static/settings.js')).headers.get('cache-control'));
+      assert((staticCC || '').includes('no-cache'), 'static assets must be served with no-cache: ' + staticCC);
+      const swCode = await (await page.evaluate(async () => await (await fetch('/sw.js')).text()));
+      assert(swCode.includes("reelmark-static-v3") && !swCode.includes('reelmark-shell-v1'), 'service worker must use new network-first cache');
       await srcInput.evaluate(el => el.blur());
       await page.waitForSelector('.path-dropdown[hidden]', { state: 'attached' });
       const tgtInput = page.locator('#targets-list tbody tr').first().locator('.path-dropdown-host > input');
@@ -162,7 +174,11 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
       await tgtInput.fill('.path-dropdown-create-does-not-exist');
       await page.waitForSelector('.path-dropdown .fail-text:not(:empty)');
       await tgtInput.fill(target);
-      await page.waitForFunction(() => document.querySelectorAll('.path-dropdown .dir-item').length > 0);
+      await page.waitForFunction(() => document.querySelectorAll('.path-dropdown:not([hidden]) .dir-item').length > 0);
+      await page.locator('#targets-list .path-dropdown:not([hidden]) .pathpicker-create input').fill('下拉新建目录');
+      await page.locator('#targets-list .path-dropdown:not([hidden]) .pathpicker-create button', { hasText: '新建并选中' }).click();
+      await page.waitForFunction(() => document.querySelector('#targets-list .path-dropdown-host > input').value.includes('下拉新建目录'));
+      assert(fs.existsSync(path.join(target, '下拉新建目录')), 'dropdown inline mkdir should create folder under current target dir');
       await tgtInput.evaluate(el => el.blur());
 
       // Settings page target path picker: choose a newly created child directory.

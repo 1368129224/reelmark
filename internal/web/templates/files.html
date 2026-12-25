@@ -56,14 +56,13 @@
       <button id="fullscreen-btn" class="ghost small" type="button">全屏</button>
       <a id="stage-download" class="link" download>下载</a>
       <span class="spacer"></span>
-      <div id="player-stars" class="stars big" aria-label="评分"></div>
       <button id="watched-toggle" class="ghost" type="button" disabled>未看</button>
       <select id="transcode-profile" class="small" hidden aria-label="转码档位"><option value="540p">540p 省流</option><option value="720p" selected>720p</option><option value="1080p">1080p</option></select>
       <button id="transcode-btn" type="button" hidden>转码播放</button>
     </div>
     <div class="organize-strip">
       <div class="strip-row">
-        <span id="org-stars" class="stars"></span>
+        <span id="org-stars" class="stars big" title="评分（保存到服务端，同时用于文件名模板星级）" aria-label="评分"></span>
         <input id="org-tag" type="text" placeholder="tag" aria-label="tag">
         <input id="org-name" type="text" placeholder="名字" aria-label="名字" class="grow">
         <label class="dice-label" title="整理时自动追加 6 位随机后缀"><input id="org-dice" type="checkbox"> 🎲</label>

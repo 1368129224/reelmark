@@ -155,7 +155,12 @@ func (s *Server) u(path string) string {
 }
 
 func (s *Server) routes() {
-	s.mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(mustSubFS(assets, "static"))))
+	staticHandler := http.StripPrefix("/static/", http.FileServerFS(mustSubFS(assets, "static")))
+	s.mux.Handle("GET /static/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Static JS/CSS must revalidate so deploys never pair new HTML with stale cached scripts.
+		w.Header().Set("Cache-Control", "no-cache, must-revalidate")
+		staticHandler.ServeHTTP(w, r)
+	}))
 	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true, "version": s.opts.Version})
 	})

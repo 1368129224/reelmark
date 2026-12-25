@@ -30,15 +30,14 @@
       const info = hostPaths[key];
       const val = containerVal.trim();
       if (info && val && val.startsWith(info.container)) {
-        hint.textContent = '宿主机：' + (info.host + val.slice(info.container.length));
+        hint.textContent = `宿主机：${info.host + val.slice(info.container.length)}`;
         hint.hidden = false;
       } else {
         hint.hidden = true;
       }
     };
     const { host, input } = makePathInput(containerPath, updateHint);
-    const panel = el('div', { class: 'path-dropdown', hidden: true });
-    host.appendChild(panel);
+    // RMPathDropdown.attach creates and mounts its own dropdown panel inside host.
     wrap.append(host, hint);
     updateHint(containerPath);
     return { wrap, input, updateHint };
@@ -61,13 +60,13 @@
     const box = clear($('sources-list'));
     if (!cfg.sources.length) { box.appendChild(el('p', { class: 'muted', text: '还没有源，点击右上角「添加源」。' })); return; }
     const table = el('table'), trh = el('tr');
-    ['id', '名称', '路径', '启用', '排除规则（逗号分隔）', ''].forEach(h => trh.appendChild(el('th', { text: h })));
+    for (const h of ['id', '名称', '路径', '启用', '排除规则（逗号分隔）', '']) trh.appendChild(el('th', { text: h }));
     table.appendChild(el('thead', {}, trh)); const tb = el('tbody');
     cfg.sources.forEach((s, i) => {
       tb.appendChild(el('tr', {}, [
         el('td', {}, el('input', { value: s.id, oninput: e => { s.id = e.target.value; markDirty(); }, style: 'width:100px' })),
         el('td', {}, el('input', { value: s.name, oninput: e => { s.name = e.target.value; markDirty(); }, style: 'width:110px' })),
-        el('td', {}, sourcePathInput(s, 'source:' + s.id)),
+        el('td', {}, sourcePathInput(s, `source:${s.id}`)),
         el('td', {}, el('input', { type: 'checkbox', checked: s.enabled, onchange: e => { s.enabled = e.target.checked; markDirty(); } })),
         el('td', {}, el('input', { value: (s.exclude || []).join(', '), onchange: e => { s.exclude = e.target.value.split(',').map(x => x.trim()).filter(Boolean); markDirty(); }, style: 'width:150px' })),
         el('td', {}, removeBtn(() => { cfg.sources.splice(i, 1); markDirty(); renderSources(); })),
@@ -80,34 +79,34 @@
     const box = clear($('targets-list'));
     if (!cfg.targets.length) { box.appendChild(el('p', { class: 'muted', text: '还没有整理目标，点击右上角「添加目标」。' })); return; }
     const table = el('table'), trh = el('tr');
-    ['id', '名称', '路径', '方式', '冲突', '命名模板 / 实时预览', '子目录模板', ''].forEach(h => trh.appendChild(el('th', { text: h })));
+    for (const h of ['id', '名称', '路径', '方式', '冲突', '命名模板 / 实时预览', '子目录模板', '']) trh.appendChild(el('th', { text: h }));
     table.appendChild(el('thead', {}, trh)); const tb = el('tbody');
     cfg.targets.forEach((t, i) => {
       const preview = el('div', { class: 'muted', style: 'font-size:.76rem;margin-top:.25rem' });
       const previewIt = () => {
         clearTimeout(previewTimers[i]);
         previewTimers[i] = setTimeout(async () => {
-          try { const r = await api('/api/settings/preview-name', { method: 'POST', body: { template: t.template, subdir_template: t.subdir_template, stars: 4, tag: '走光', name: '示例标题', ext: 'mp4' } }); preview.textContent = '预览：' + r.path; preview.style.color = ''; }
+          try { const r = await api('/api/settings/preview-name', { method: 'POST', body: { template: t.template, subdir_template: t.subdir_template, stars: 4, tag: '走光', name: '示例标题', ext: 'mp4' } }); preview.textContent = `预览：${r.path}`; preview.style.color = ''; }
           catch (e) { preview.textContent = e.message; preview.style.color = 'var(--danger)'; }
         }, 250);
       };
       const mkMode = el('select', { onchange: e => { t.mode = e.target.value; markDirty(); } }, [el('option', { value: 'move', text: '移动', selected: t.mode === 'move' }), el('option', { value: 'copy', text: '复制', selected: t.mode === 'copy' })]);
       const mkConflict = el('select', { onchange: e => { t.on_conflict = e.target.value; markDirty(); } }, ['rename', 'suffix', 'skip', 'overwrite'].map(v => el('option', { value: v, text: v, selected: t.on_conflict === v })));
       previewIt();
-      const { wrap: pathCellEl, updateHint } = pathCell(t.path, 'target:' + t.id);
+      const { wrap: pathCellEl, updateHint } = pathCell(t.path, `target:${t.id}`);
       const pathInput = pathCellEl.querySelector('input');
       pathInput.addEventListener('input', () => { t.path = pathInput.value; updateHint(pathInput.value); });
       const browseBtn = el('button', { type: 'button', class: 'ghost small target-root-browse', 'data-id': t.id, text: '📁 选/建', title: '从弹窗选择或新建目标目录', onclick: async () => {
         try {
           const existing = await api('/api/targets');
           if (!existing.some(x => x.id === t.id)) { toast('请先在底部点击「保存设置」保存该目标，再选择子目录', true); return; }
-          window.RMPathPicker.open({ targetId: t.id, mode: 'root', initialRel: '', title: '选择目标目录（' + t.name + '）', onChoose: (absP) => {
-            t.path = absP; pathInput.value = absP; markDirty(); toast('已选择目标路径：' + absP + '（点击底部保存生效）');
+          window.RMPathPicker.open({ targetId: t.id, mode: 'root', initialRel: '', title: `选择目标目录（${t.name}）`, onChoose: (absP) => {
+            t.path = absP; pathInput.value = absP; markDirty(); toast(`已选择目标路径：${absP}（点击底部保存生效）`);
           } });
         } catch (e) { toast(e.message, true); }
       } });
       const pathHost = pathCellEl.querySelector('.path-dropdown-host');
-      window.RMPathDropdown.attach(pathInput, { host: pathHost, hide: () => { browseBtn.hidden = true; } });
+      window.RMPathDropdown.attach(pathInput, { host: pathHost });
       pathHost.appendChild(browseBtn);
       tb.appendChild(el('tr', {}, [
         el('td', {}, el('input', { value: t.id, oninput: e => { t.id = e.target.value; markDirty(); }, style: 'width:90px' })),
@@ -153,12 +152,15 @@
   async function load() {
     const data = await api('/api/settings');
     cfg = data.config || data;
+    if (!cfg || !Array.isArray(cfg.sources) || !Array.isArray(cfg.targets) || !cfg.organize || !cfg.playback || !cfg.scan || !cfg.ui || !cfg.transcode) {
+      throw new Error('设置数据格式异常，请刷新页面重试（若刚升级过可 Ctrl+F5 强制刷新）');
+    }
     hostPaths = data.host_paths || {};
     renderSources(); renderTargets(); renderForms();
     $('dirty-status').textContent = '配置已加载';
   }
-  $('add-source-btn').onclick = () => { let n = cfg.sources.length + 1; while (cfg.sources.some(s => s.id === 'src' + n)) n++; cfg.sources.push({ id: 'src' + n, name: '新源', path: '/media/source' + n, enabled: true, exclude: ['@eaDir', '.*'] }); markDirty(); renderSources(); };
-  $('add-target-btn').onclick = () => { let n = cfg.targets.length + 1; while (cfg.targets.some(t => t.id === 'dst' + n)) n++; cfg.targets.push({ id: 'dst' + n, name: '新目标', path: '/media/target' + n, mode: 'move', on_conflict: 'rename', template: '{{ .Stars }}星-{{ .Tag }}-{{ .Name }}', subdir_template: '' }); markDirty(); renderTargets(); renderForms(); };
+  $('add-source-btn').onclick = () => { let n = cfg.sources.length + 1; while (cfg.sources.some(s => s.id === `src${n}`)) n++; cfg.sources.push({ id: `src${n}`, name: '新源', path: `/media/source${n}`, enabled: true, exclude: ['@eaDir', '.*'] }); markDirty(); renderSources(); };
+  $('add-target-btn').onclick = () => { let n = cfg.targets.length + 1; while (cfg.targets.some(t => t.id === `dst${n}`)) n++; cfg.targets.push({ id: `dst${n}`, name: '新目标', path: `/media/target${n}`, mode: 'move', on_conflict: 'rename', template: '{{ .Stars }}星-{{ .Tag }}-{{ .Name }}', subdir_template: '' }); markDirty(); renderTargets(); renderForms(); };
   $('reload-btn').onclick = () => load().catch(e => toast(e.message, true));
   $('test-paths-btn').onclick = async () => {
     try {
@@ -174,7 +176,7 @@
       if (r.ok) { toast('设置已保存并热生效'); await load(); $('dirty-status').textContent = '已保存 ✓'; }
     } catch (e) {
       const errs = (e.data && (e.data.errors || [e.message])) || [e.message];
-      const box = $('settings-errors'); clear(box); errs.forEach(x => box.appendChild(el('div', { text: x }))); box.hidden = false;
+      const box = $('settings-errors'); clear(box); for (const x of errs) box.appendChild(el('div', { text: x })); box.hidden = false;
       toast('保存失败，请检查标出的配置项', true);
     }
   };

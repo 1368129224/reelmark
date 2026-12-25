@@ -29,6 +29,9 @@
       if (!container.contains(e.target) && !panel.hidden) hide();
     });
     input.addEventListener('keydown', (e) => { if (e.key === 'Escape') hide(); });
+    input.addEventListener('blur', () => {
+      setTimeout(() => { if (!container.contains(document.activeElement)) hide(); }, 120);
+    });
 
     function hide() {
       panel.hidden = true;
@@ -62,7 +65,9 @@
         errBox.textContent = e.message;
         createBtn.onclick = async () => {
           try {
-            const r = await api('/api/dirs/mkdir', { method: 'POST', body: { root, name: newInput.value.trim() } });
+            const name = newInput.value.trim();
+            if (!name) { errBox.textContent = '请输入新文件夹名称'; return; }
+            const r = await api('/api/dirs/mkdir', { method: 'POST', body: { root, sub: '', name } });
             choose(r.abs_path);
           } catch (err) { errBox.textContent = err.message; }
         };
@@ -93,8 +98,9 @@
       };
       newInput.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); createBtn.click(); } };
       clear(list);
-      if (!data.dirs.length) list.appendChild(el('div', { class: 'muted', text: '当前目录下没有子文件夹，可在上方新建。' }));
-      for (const d of data.dirs) {
+      const dirs = data.dirs || [];
+      if (!dirs.length) list.appendChild(el('div', { class: 'muted', text: '当前目录下没有子文件夹，可在上方新建。' }));
+      for (const d of dirs) {
         list.appendChild(el('div', { class: 'dir-item' }, [
           el('button', { type: 'button', class: 'dir-name-btn', text: '📁 ' + d.name, title: d.host_path ? '宿主机：' + d.host_path : d.abs_path, onclick: () => choose(d.abs_path) }),
           el('div', { style: 'display:flex;gap:.35rem' }, [

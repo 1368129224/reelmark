@@ -68,7 +68,7 @@
 
     function renderList(data) {
       const box = clear(listBox);
-      if (!data.dirs.length) box.appendChild(el('p', { class: 'muted', text: '当前目录下没有子文件夹，可在上方新建。' }));
+      if (!(data.dirs || []).length) box.appendChild(el('p', { class: 'muted', text: '当前目录下没有子文件夹，可在上方新建。' }));
       for (const d of data.dirs) {
         box.appendChild(el('div', { class: 'dir-item' }, [
           el('button', { type: 'button', class: 'dir-name-btn', text: '📁 ' + d.name, title: d.host_path ? '宿主机：' + d.host_path : '进入 ' + d.name, onclick: () => { rel = d.path; load(); } }),

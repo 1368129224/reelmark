@@ -22,6 +22,7 @@ import (
 type browseDirsInput struct {
 	Root string `json:"root"`
 	Sub  string `json:"sub"`
+	Name string `json:"name"`
 }
 
 func (s *Server) resolveBrowseDirs(in browseDirsInput) (root, abs, rel string, err error) {
@@ -104,6 +105,16 @@ func (s *Server) handleBrowseMkdir(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sub := strings.TrimSpace(in.Sub)
+	if name := strings.TrimSpace(in.Name); name != "" {
+		if strings.ContainsAny(name, `/\\`) || strings.Contains(name, "..") {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "文件夹名称不合法"})
+			return
+		}
+		sub = name
+		if cleanParent, err := cleanBrowseDir(strings.TrimSpace(in.Sub)); err == nil && cleanParent != "" {
+			sub = cleanParent + "/" + name
+		}
+	}
 	if sub == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请提供新文件夹名称"})
 		return
