@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: LicenseRef-MITNC-1.1
+// Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
+
+package scan
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/1368129224/reelmark/internal/config"
+	"github.com/1368129224/reelmark/internal/store"
+)
+
+func TestScanPreservesRatingAndRecognisesRename(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src")
+	if err := os.MkdirAll(filepath.Join(src, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "sub", "-1_2_3_片.mp4"), []byte("fake video"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(src, "skip.tmp"), []byte("x"), 0o600)
+	db, err := store.Open(filepath.Join(dir, "data.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	m := NewManager(db, nil)
+	cfgPath := filepath.Join(dir, "config.toml")
+	sources := []config.Source{{ID: "main", Name: "主库", Path: src, Enabled: true}}
+	if _, err := m.Trigger(sources, dir, "", config.ScanConfig{}, false); err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, m)
+	res, err := db.Browse(context.Background(), store.BrowseParams{SourceID: "main", Dir: "sub", KeepOrganized: true})
+	if err != nil || len(res.Items) != 1 {
+		t.Fatalf("expected 1 item, got %#v %v", res, err)
+	}
+	id := res.Items[0].ID
+	if _, err := db.SetRating(context.Background(), []int64{id}, 5); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SetWatched(context.Background(), []int64{id}, true, false); err != nil {
+		t.Fatal(err)
+	}
+	// Rename file and rescan.
+	if err := os.MkdirAll(filepath.Join(src, "new"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(src, "sub", "-1_2_3_片.mp4"), filepath.Join(src, "new", "renamed.mp4")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Trigger(sources, dir, "", config.ScanConfig{}, false); err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, m)
+	got, err := db.GetMedia(context.Background(), id)
+	if err != nil || got.RelPath != "new/renamed.mp4" || got.Rating != 5 || !got.Watched {
+		t.Fatalf("rename did not keep state: %+v %v", got, err)
+	}
+	// Remove from disk -> missing, state retained.
+	_ = os.Remove(filepath.Join(src, "new", "renamed.mp4"))
+	_, _ = m.Trigger(sources, dir, "", config.ScanConfig{}, false)
+	waitDone(t, m)
+	got, _ = db.GetMedia(context.Background(), id)
+	if got.Status != "missing" || got.Rating != 5 {
+		t.Fatalf("missing state wrong: %+v", got)
+	}
+	_ = cfgPath
+}
+
+func waitDone(t *testing.T, m *Manager) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if !m.Status().Running {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("scan timed out")
+}

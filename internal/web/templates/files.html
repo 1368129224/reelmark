@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>reelmark</title><link rel="stylesheet" href="{{.Base}}/static/app.css"></head>
+<body><header class="topbar"><strong>reelmark</strong><span>库扫描与文件列表</span></header>
+<main class="simple"><label>源 <select id="source">{{range .Sources}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select></label>
+<button id="scan" type="button">重新扫描</button><button id="logout" type="button">退出</button><span id="status" class="muted"></span><ul id="list"></ul></main>
+<script>
+const base='{{.Base}}';
+async function refresh(){const r=await fetch(base+'/api/browse?source='+encodeURIComponent(source.value)+'&page_size=200');const d=await r.json();list.innerHTML='';for(const it of (d.items||[])){const li=document.createElement('li');li.textContent=it.name+' · '+it.size+' B';list.appendChild(li);}status.textContent='共 '+(d.total||0)+' 个文件';}
+source.onchange=refresh;scan.onclick=async()=>{await fetch(base+'/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({source:source.value})});status.textContent='扫描中…';const t=setInterval(async()=>{const s=await (await fetch(base+'/api/scan/status')).json();status.textContent=s.running?('扫描中… '+s.seen):'扫描完成';if(!s.running){clearInterval(t);refresh();}},500);};
+logout.onclick=async()=>{await fetch(base+'/api/auth/logout',{method:'POST'});location.pathname=base+'/login';};refresh();
+</script></body></html>
