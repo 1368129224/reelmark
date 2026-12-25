@@ -80,13 +80,13 @@
 
   function renderBreadcrumb() {
     const box = clear($('m-breadcrumb'));
-    box.appendChild(el('button', { text: '根目录', onclick: () => goDir('') }));
+    box.appendChild(el('button', { class: 'crumb-btn', text: '根目录', onclick: () => goDir('') }));
     let acc = '';
     for (const part of dir ? dir.split('/') : []) {
       acc = acc ? acc + '/' + part : part;
       const full = acc;
       box.appendChild(el('span', { class: 'muted', text: '/' }));
-      box.appendChild(el('button', { text: part, onclick: () => goDir(full) }));
+      box.appendChild(el('button', { class: 'crumb-btn', text: part, onclick: () => goDir(full) }));
     }
   }
   function goDir(d) { dir = d; loadList().catch((e) => toast(e.message, true)); }
