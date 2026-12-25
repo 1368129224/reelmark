@@ -1,0 +1,23 @@
+services:
+  reelmark:
+    image: ghcr.io/1368129224/reelmark:latest
+    # 或本地构建（默认包含 ffmpeg；纯直连可设 INSTALL_FFMPEG: "false"）
+    # build:
+    #   context: .
+    #   args:
+    #     INSTALL_FFMPEG: "true"
+    container_name: reelmark
+    user: "65532:65532"
+    ports:
+      - "192.168.1.100:8099:8099"   # 仅局域网；公网走 Caddy + TLS/Authelia
+    environment:
+      - TZ=Asia/Shanghai
+      - GOMEMLIMIT=128MiB
+    volumes:
+      - ./config:/config            # config.toml（可写：改密码/设置会原子回写）
+      - ./data:/data                # reelmark.db、session 密钥、审计日志
+      - ./cache:/cache              # 转码缓存（按需清理）
+      - /mnt/zero/videos:/media/source1
+      - /mnt/zero/videos2:/media/source2:ro   # 纯 copy 模式可只读
+      - /mnt/zero/organized:/media/target1
+    restart: unless-stopped

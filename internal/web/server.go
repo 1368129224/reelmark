@@ -25,6 +25,7 @@ import (
 	"github.com/1368129224/reelmark/internal/organize"
 	"github.com/1368129224/reelmark/internal/scan"
 	"github.com/1368129224/reelmark/internal/store"
+	"github.com/1368129224/reelmark/internal/transcode"
 )
 
 //go:embed templates/* static/*
@@ -34,6 +35,7 @@ type Options struct {
 	ConfigPath string
 	DataDir    string
 	Version    string
+	CacheDir   string
 }
 
 type Server struct {
@@ -53,6 +55,7 @@ type Server struct {
 	organizer    *organize.Engine
 	ctx          context.Context
 	cancel       context.CancelFunc
+	transcoder   *transcode.Manager
 }
 
 func New(opts Options, db *store.Store, cfg *config.Config) (*Server, error) {
@@ -81,6 +84,12 @@ func New(opts Options, db *store.Store, cfg *config.Config) (*Server, error) {
 	s.scanner = scan.NewManager(db, s.broadcast)
 	s.organizer = organize.New(db, opts.ConfigPath, s.Config, s.broadcast)
 	s.organizer.Start(s.ctx)
+	cacheDir := opts.CacheDir
+	if cacheDir == "" {
+		cacheDir = filepath.Join(opts.DataDir, "cache")
+	}
+	s.transcoder = transcode.New(db, cacheDir, s.Config, s.transcodeInput, s.broadcast)
+	s.transcoder.Start(s.ctx)
 	t, err := template.New("reelmark").ParseFS(assets, "templates/*.html")
 	if err != nil {
 		return nil, err
@@ -97,11 +106,11 @@ func (s *Server) Close()                 { s.cancel() }
 func (s *Server) Config() *config.Config {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	c := *s.cfg
-	return &c
+	return cloneConfig(s.cfg)
 }
 
-func (s *Server) SetConfig(cfg *config.Config) error {
+func (s *Server) SetConfig(input *config.Config) error {
+	cfg := cloneConfig(input)
 	cfg.Normalize()
 	if errs := cfg.Validate(); len(errs) > 0 {
 		return fmt.Errorf("%s", strings.Join(errs, "; "))
@@ -191,6 +200,8 @@ func (s *Server) routes() {
 	s.mux.Handle("POST /api/settings/preview-name", s.requireAuth(s.checkOrigin(http.HandlerFunc(s.handlePreviewName))))
 	s.mux.Handle("POST /api/settings/test-paths", s.requireAuth(s.checkOrigin(http.HandlerFunc(s.handleTestPaths))))
 	s.mux.Handle("GET /settings", s.authPage(http.HandlerFunc(s.handleSettingsPage)))
+	s.mux.Handle("POST /api/media/{id}/transcode", s.requireAuth(s.checkOrigin(http.HandlerFunc(s.handleTranscodeStart))))
+	s.mux.Handle("GET /api/media/{id}/transcode", s.requireAuth(http.HandlerFunc(s.handleTranscodeStatus)))
 	s.mux.Handle("GET /m", s.authPage(http.HandlerFunc(s.handleMobilePage)))
 
 	s.mux.Handle("GET /{$}", s.authPage(http.HandlerFunc(s.handleFilesPage)))

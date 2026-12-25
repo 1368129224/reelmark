@@ -37,7 +37,7 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
   }
   const port = await freePort();
   const cfgPath = path.join(cfgDir, 'config.toml');
-  fs.writeFileSync(cfgPath, `# reelmark E2E\n[server]\nlisten = "127.0.0.1:${port}"\n\n[auth]\nusername = "admin"\npassword_hash = ""\n\n[[sources]]\nid = "main"\nname = "测试源"\npath = ${JSON.stringify(src)}\nenabled = true\nexclude = [".*"]\n\n[[targets]]\nid = "lib"\nname = "整理库"\npath = ${JSON.stringify(target)}\nmode = "move"\non_conflict = "rename"\ntemplate = "{{ .Stars }}星-{{ .Tag }}-{{ .Name }}"\nsubdir_template = ""\n\n[organize]\ndefault_target = "lib"\nrequire_watched = true\nmin_stars = 1\nkeep_organized_in_list = true\nconfirm_organize = true\n\n[playback]\nwatched_threshold = 0.9\nsave_progress = true\nreset_progress_on_unwatch = true\n\n[scan]\non_start = false\ninterval = "0"\n\n[ui]\nconfirm_delete = true\ntheme = "light"\n`);
+  fs.writeFileSync(cfgPath, `# reelmark E2E\n[server]\nlisten = "127.0.0.1:${port}"\n\n[auth]\nusername = "admin"\npassword_hash = ""\n\n[[sources]]\nid = "main"\nname = "测试源"\npath = ${JSON.stringify(src)}\nenabled = true\nexclude = [".*"]\n\n[[targets]]\nid = "lib"\nname = "整理库"\npath = ${JSON.stringify(target)}\nmode = "move"\non_conflict = "rename"\ntemplate = "{{ .Stars }}星-{{ .Tag }}-{{ .Name }}"\nsubdir_template = ""\n\n[organize]\ndefault_target = "lib"\nrequire_watched = true\nmin_stars = 1\nkeep_organized_in_list = true\nconfirm_organize = true\n\n[playback]\nwatched_threshold = 0.9\nsave_progress = true\nreset_progress_on_unwatch = true\n\n[scan]\non_start = false\ninterval = "0"\n\n[ui]\nconfirm_delete = true\ntheme = "light"\n\n[transcode]\nenabled = ${process.env.E2E_TRANSCODE === '1'}\n`);
   execFileSync(bin, ['-config', cfgPath, '-data', data, '-set-password', 'password123'], { stdio: 'pipe' });
   const srv = spawn(bin, ['-config', cfgPath, '-data', data], { stdio: ['ignore', 'pipe', 'pipe'] });
   let stderr = '';
@@ -70,6 +70,11 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
       await page.locator('#player-stars .star-btn').nth(4).click();
       const rating = await page.evaluate(async () => { const b = await (await fetch('/api/browse?source=main')).json(); return b.items.find(i => i.name.includes('原片A')).rating; });
       assert(rating === 5, 'PC star rating did not persist: ' + rating);
+
+      if (process.env.E2E_TRANSCODE === '1') {
+        await page.click('#transcode-btn');
+        await page.waitForFunction(() => document.getElementById('video-player').src.includes('variant=720p'), null, { timeout: 45000 });
+      }
 
       // Organise A via strip (triggers modal then confirm).
       await page.fill('#org-tag', '精选');

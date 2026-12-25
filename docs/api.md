@@ -35,7 +35,7 @@
 |---|---|---|---|
 | GET | `/api/browse` | `source`、`path`（相对目录，空=根）、`q`（文件名过滤）、`filter`（`unwatched\|watched\|unrated\|rated\|organized\|missing`）、`sort`（`name\|size\|mtime\|rating\|duration`）、`dir`（`asc\|desc`）、`page`、`page_size` | `{dir, breadcrumb:[...], items:[...], page, page_size, total}` |
 | GET | `/api/media/{id}` | — | 单条 media（全部字段 + `abs_hint` 目标路径） |
-| GET | `/api/media/{id}/stream` | `?download=1` | `200`/`206` 流；支持 `Range`、`If-Range`、`ETag`；`404` 文件不在 |
+| GET | `/api/media/{id}/stream` | `?download=1` 或 `?variant=540p\|720p\|1080p` | `200`/`206` 流；支持 `Range`、`If-Range`、`ETag`；`404` 文件不在或转码未就绪 |
 | POST | `/api/media/{id}/rating` | `{"stars":0..5}` | `{"ok":true,"stars":4}` |
 | POST | `/api/media/{id}/watched` | `{"watched":true\|false}` | `{"ok":true,"watched":true}` |
 | POST | `/api/media/{id}/progress` | `{"position":123.4,"duration":600,"width":1920,"height":1080}` | `{"ok":true,"watched":false,"position":123.4}`（服务端按阈值判定是否置已看） |
@@ -75,6 +75,13 @@
 | PUT | `/api/settings` | 与 config 结构相同的 JSON（可只带改动字段） | `{"ok":true,"reloaded":true}`；校验失败 `400 {"errors":[...]}` 且不写文件 |
 | POST | `/api/settings/preview-name` | `{"template":"...","stars":4,"tag":"走光","name":"标题","ext":"mp4"}` | `{"name":"4星-走光-标题.mp4"}`（模板实时预览，权威结果） |
 | GET | `/api/settings/validate` | 同 PUT 的 body（POST） | `{"ok":true}` / `{"ok":false,"errors":[...]}` |
+
+## 转码（默认关闭）
+
+| 方法 | 路径 | 请求 | 响应 |
+|---|---|---|---|
+| POST | `/api/media/{id}/transcode` | `{"profile":"720p","force":false}` | `202 {"ok":true,"transcode":{...}}`；未开启或缺 ffmpeg 返回 `409` |
+| GET | `/api/media/{id}/transcode?profile=720p` | `profile` ∈ `540p`/`720p`/`1080p` | `{"status":"none\|queued\|running\|done\|failed\|stale","progress":0..100,"error":""}` |
 
 ## 手机端
 

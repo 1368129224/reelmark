@@ -74,6 +74,10 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if variant := r.URL.Query().Get("variant"); variant != "" {
+		s.serveTranscodeVariant(w, r, m, variant)
+		return
+	}
 	p, err := s.mediaAbs(m)
 	if err != nil {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "路径不合法"})

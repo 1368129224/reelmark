@@ -1,0 +1,12 @@
+.git
+.github
+data
+config
+cache
+bin
+*.db
+*.db-*
+reelmark
+node_modules
+playwright-report
+test-results

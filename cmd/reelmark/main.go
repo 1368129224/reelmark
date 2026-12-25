@@ -33,7 +33,7 @@ func main() {
 }
 
 func run() error {
-	var configPath, dataDir, listenOverride, setPassword string
+	var configPath, dataDir, cacheDir, listenOverride, setPassword string
 	var health bool
 	defCfg := os.Getenv("REELMARK_CONFIG")
 	if defCfg == "" {
@@ -46,6 +46,7 @@ func run() error {
 	flag.StringVar(&configPath, "config", defCfg, "配置文件路径")
 	flag.StringVar(&dataDir, "data", defData, "数据目录")
 	flag.StringVar(&listenOverride, "addr", "", "覆盖监听地址")
+	cacheDir = os.Getenv("REELMARK_CACHE")
 	flag.StringVar(&setPassword, "set-password", "", "设置密码后退出（也可写 环境变量 REELMARK_SET_PASSWORD）")
 	flag.BoolVar(&health, "health", false, "检查健康接口后退出")
 	flag.Parse()
@@ -83,6 +84,10 @@ func run() error {
 		c := cfg.Server.Listen
 		if strings.HasPrefix(c, ":") {
 			c = "127.0.0.1" + c
+		} else if strings.HasPrefix(c, "0.0.0.0:") {
+			c = "127.0.0.1" + strings.TrimPrefix(c, "0.0.0.0")
+		} else if strings.HasPrefix(c, "[::]:") {
+			c = "127.0.0.1:" + strings.TrimPrefix(c, "[::]:")
 		}
 		resp, err := http.Get("http://" + c + cfg.Server.BaseURL + "/healthz")
 		if err != nil {
@@ -100,7 +105,7 @@ func run() error {
 		return err
 	}
 	defer func() { _ = db.Close() }()
-	srv, err := web.New(web.Options{ConfigPath: configPath, DataDir: dataDir, Version: version}, db, cfg)
+	srv, err := web.New(web.Options{ConfigPath: configPath, DataDir: dataDir, CacheDir: cacheDir, Version: version}, db, cfg)
 	if err != nil {
 		return err
 	}

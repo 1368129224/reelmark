@@ -275,7 +275,7 @@
     $('org-name').addEventListener('change', () => localStorage.setItem('rm.orgName', $('org-name').value));
     $('org-dice').checked = localStorage.getItem('rm.dice') === '1';
     $('org-dice').addEventListener('change', () => localStorage.setItem('rm.dice', $('org-dice').checked ? '1' : '0'));
-    document.querySelectorAll('[data-m4]').forEach(b => b.disabled = true);
+    initTranscodeUI();
     if ($('organize-btn')) $('organize-btn').onclick = () => organizeFromWorkspace(state.current ? [state.current.id] : []);
     if ($('delete-btn')) $('delete-btn').onclick = () => deleteFromWorkspace();
     if ($('batch-organize')) $('batch-organize').onclick = () => organizeFromWorkspace([...state.checked]);
@@ -396,6 +396,43 @@
       }
       toast('已删除所选文件'); state.checked.clear(); await loadBrowse();
     } catch (e) { toast(e.message, true); }
+  }
+    async function initTranscodeUI() {
+    try {
+      const s = await api('/api/settings');
+      if (s.transcode && s.transcode.enabled) { $('transcode-btn').hidden = false; $('transcode-profile').hidden = false; $('decode-transcode-btn').hidden = false; }
+      else { $('decode-transcode-btn').hidden = true; }
+    } catch { /* not configured */ }
+    if ($('transcode-btn')) $('transcode-btn').onclick = () => startTranscode($('transcode-profile').value);
+    if ($('decode-transcode-btn')) $('decode-transcode-btn').onclick = () => {
+      const profile = $('transcode-profile') && !$('transcode-profile').hidden ? $('transcode-profile').value : '720p';
+      startTranscode(profile);
+    };
+  }
+  let transcodeToken = 0;
+  async function startTranscode(profile) {
+    if (!state.current) { toast('请先选择文件'); return; }
+    const mediaID = state.current.id; const myToken = ++transcodeToken;
+    const btn = $('transcode-btn'); const origText = '转码播放';
+    btn.disabled = true;
+    try {
+      await api('/api/media/' + mediaID + '/transcode', { method: 'POST', body: { profile } });
+      while (myToken === transcodeToken) {
+        const st = await api('/api/media/' + mediaID + '/transcode?profile=' + encodeURIComponent(profile));
+        btn.textContent = '转码中 ' + Math.round(st.progress || 0) + '%';
+        if (st.status === 'done') {
+          if (!state.current || state.current.id !== mediaID) break;
+          $('decode-error').hidden = true; $('empty-stage').hidden = true;
+          activePlayer.src = base + '/api/media/' + mediaID + '/stream?variant=' + encodeURIComponent(profile);
+          activePlayer.load(); activePlayer.play().catch(() => {});
+          toast('转码完成，已切换为 ' + profile + ' 低码率播放');
+          break;
+        }
+        if (st.status === 'failed') { toast('转码失败：' + (st.error || '未知错误'), true); break; }
+        await new Promise(r => setTimeout(r, 1000));
+      }
+    } catch (e) { toast(e.message, true); }
+    finally { btn.disabled = false; btn.textContent = origText; }
   }
   window.RM = { api, el, clear, toast, fmtSize, fmtTime, starsNode, state, loadSources, updatePreview, confirmModal };
 })();

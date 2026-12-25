@@ -294,15 +294,17 @@ preview(条件)                 run(条件, target_id, 可覆盖 mode/template)
 - 不做后台定时任务除非用户配置了 `scan.interval`。
 - 可选：`GOMEMLIMIT=64MiB`（compose 环境变量）防止内存峰值。
 
-## 11. 转码预留（v1 不启用）
+## 11. 按需转码（M4 已实现，默认关闭）
 
-接口、表、配置位都已留好，M4 时只需补实现：
+`[transcode] enabled = true` 后在播放器工具栏（或解码失败提示里）出现「转码播放」按钮。
 
-1. `POST /api/media/{id}/transcode {profile}` → 建 `transcode` 行，拉起 `ffmpeg`（外部二进制，按需进程，用完即退）。
-2. 输出到 `/cache/{media_id}/{profile}/index.m3u8` 或 `out.mp4`；SSE 推进度（解析 `-progress pipe:1`）。
-3. 播放页在 `stream` 404/无法解码时提供「转码后播放」按钮；转码完成自动切流。
-4. 缓存 LRU：`/cache` 超过配置上限时删最久未用目录。
-5. 典型 profile：`720p`（`-vf scale=-2:720 -c:v libx264 -crf 28 -c:a aac -b:a 96k`）、`1080p`、`copy-audio`（只转视频）。
+1. `POST /api/media/{id}/transcode {profile, force}`：检查开关与 ffmpeg 可执行文件，写入/复用 `transcode` 表记录（唯一键 `media_id + profile`）并入内存队列；已完成且缓存文件仍在时直接复用。
+2. 队列并发由 `transcode.concurrency` 控制（1–8）；外部按需拉起 `ffmpeg` 进程，输出 `/cache/{media_id}/{profile}/out.mp4`（先写 `.part`，成功后原子 rename）。编码统一 H.264 `yuv420p` + AAC 96k、`+faststart`，便于浏览器直接播放。
+3. 解析 `ffmpeg -progress pipe:1` 的 `out_time_us`/`out_time_ms` 计算百分比，节流 500ms 写库并推 SSE `transcode` 事件；重启时把残留 `queued/running` 标为失败。
+4. 前端轮询 `GET /api/media/{id}/transcode?profile=…` 显示百分比；完成后自动切到 `GET /api/media/{id}/stream?variant={profile}`，该变体同样支持 Range/206 与 ETag。
+5. 档位：`540p`、`720p`、`1080p`；缩放高度取 `min(目标高度, 原高度)` 避免把小片放大，CRF 28/28/26。
+6. 缓存 LRU：每次完成转码后检查总占用，超过 `cache_max_mb` 时按目录修改时间从旧到新删除，直到回到上限内。手动删除缓存目录不会报错，状态会显示为 `stale` 并可在下次触发时重转。
+7. 纯直连部署可用 Docker `--build-arg INSTALL_FFMPEG=false` 得到不含 ffmpeg 的 slim 镜像。
 
 ## 12. 目录结构（代码布局，供实现参考）
 
