@@ -1,0 +1,94 @@
+# 接口清单
+
+> 配套文档：[需求与方案](requirements.md) · [架构与数据模型](architecture.md) · [页面线框](ui.md)
+
+## 约定
+
+- 前缀：`/api`（反代子路径由 `[server] base_url` 决定）。
+- 除 `/api/auth/login` 外，全部接口需要登录会话 cookie；未登录返回 `401 {"error":"unauthorized"}`。
+- 所有**非 GET** 请求需要同源 `Origin` 或 `X-Requested-With: fetch`（CSRF 防护）。
+- 响应统一 `Content-Type: application/json; charset=utf-8`；错误形如 `{"error":"..."}`。
+- 时间一律 unix 秒；路径一律 `/` 分隔、相对源根/目标根。
+- 列表接口统一分页：`?page=1&page_size=200`（`page_size` 上限 500），返回 `{items, page, page_size, total}`。
+
+## 认证
+
+| 方法 | 路径 | 请求 | 响应 |
+|---|---|---|---|
+| POST | `/api/auth/login` | `{"username","password"}` | `200 {"ok":true}` + `Set-Cookie: rm_session=...`；`401` 凭据错误；`429` 限速 |
+| POST | `/api/auth/logout` | — | `200 {"ok":true}`（清 cookie） |
+| GET | `/api/auth/me` | — | `200 {"username":"admin"}` |
+| POST | `/api/auth/password` | `{"old","new"}` | `200 {"ok":true}`；`400` 旧密码错/新密码太短（≥8）；写回 config 并注销其它会话 |
+
+## 源与扫描
+
+| 方法 | 路径 | 请求 | 响应 |
+|---|---|---|---|
+| GET | `/api/sources` | — | `[{id,name,path,enabled,total,watched,rated,watched_unrated,missing}]` |
+| POST | `/api/scan` | `{"source":"main"}`（省略=全部） | `202 {"scan_id":1}` |
+| GET | `/api/scan/status` | — | `{running, source, seen, phase, started_at, finished_at, error}` |
+| GET | `/api/events` | SSE | `event: scan` / `event: organize` / `event: transcode` + JSON data |
+
+## 浏览与媒体
+
+| 方法 | 路径 | 请求 | 响应 |
+|---|---|---|---|
+| GET | `/api/browse` | `source`、`path`（相对目录，空=根）、`q`（文件名过滤）、`filter`（`unwatched\|watched\|unrated\|rated\|organized\|missing`）、`sort`（`name\|size\|mtime\|rating\|duration`）、`dir`（`asc\|desc`）、`page`、`page_size` | `{dir, breadcrumb:[...], items:[...], page, page_size, total}` |
+| GET | `/api/media/{id}` | — | 单条 media（全部字段 + `abs_hint` 目标路径） |
+| GET | `/api/media/{id}/stream` | `?download=1` | `200`/`206` 流；支持 `Range`、`If-Range`、`ETag`；`404` 文件不在 |
+| POST | `/api/media/{id}/rating` | `{"stars":0..5}` | `{"ok":true,"stars":4}` |
+| POST | `/api/media/{id}/watched` | `{"watched":true\|false}` | `{"ok":true,"watched":true}` |
+| POST | `/api/media/{id}/progress` | `{"position":123.4,"duration":600,"width":1920,"height":1080}` | `{"ok":true,"watched":false,"position":123.4}`（服务端按阈值判定是否置已看） |
+| POST | `/api/media/{id}/duration` | `{"duration":600,"width":1920,"height":1080}` | `{"ok":true}`（`loadedmetadata` 时写一次元数据） |
+| DELETE | `/api/media/{id}` | `?confirm=1` | `{"ok":true,"deleted":1}`；`400` 缺 `confirm` 且配置要求确认 |
+| POST | `/api/media/batch` | `{"ids":[1,2],"action":"rate\|watched\|delete\|organize","stars":4,"watched":true}` | `{"ok":true,"updated":2,"failed":[]}` |
+
+`browse` 返回的 `items[]` 字段：
+
+```json
+{
+  "id": 12, "source_id": "main", "rel_path": "tags/走光/clip.mp4",
+  "name": "clip.mp4", "title": "clip", "size": 12345678, "mtime": 1798162306,
+  "ext": ".mp4", "kind": "video", "duration": 600, "width": 1920, "height": 1080,
+  "rating": 4, "watched": true, "watched_at": 1798162306, "rated_at": 1798162307,
+  "position": 0, "status": "present", "organized": false, "organized_to": ""
+}
+```
+
+## 整理
+
+| 方法 | 路径 | 请求 | 响应 |
+|---|---|---|---|
+| GET | `/api/organize/preview` | `source`、`dir`（范围）、`min_stars`、`only_watched`（默认 1）、`target_id` | `{count, total_size, items:[{media_id, src, dst, conflict:"none\|exists", resolved_dst}], skipped:[{media_id, reason}]}` |
+| POST | `/api/organize/run` | `{target_id, ids?:[..], source?, dir?, min_stars?, only_watched?, mode?, on_conflict?, template?, subdir_template?, confirm:true}` | `202 {"batch_id":7}` |
+| GET | `/api/organize/batches` | `?page&page_size` | `[{id,created_at,target_id,mode,ok_count,fail_count,status}]` |
+| GET | `/api/organize/batches/{id}` | — | `{batch, items:[{media_id,src_path,dst_path,size,error,undone_at}]}` |
+| POST | `/api/organize/batches/{id}/undo` | — | `{ok:true, restored:10, failed:[{dst,error}]}` |
+| GET | `/api/targets` | — | `[{id,name,path,mode,on_conflict,template,subdir_template,exists}]` |
+| POST | `/api/targets/{id}/mkdir` | `{"subdir":"2024/走光"}` | `{"ok":true,"path":"2024/走光"}` |
+
+## 设置
+
+| 方法 | 路径 | 请求 | 响应 |
+|---|---|---|---|
+| GET | `/api/settings` | — | 完整生效配置（`password_hash`、`session_secret` 已脱敏） |
+| PUT | `/api/settings` | 与 config 结构相同的 JSON（可只带改动字段） | `{"ok":true,"reloaded":true}`；校验失败 `400 {"errors":[...]}` 且不写文件 |
+| POST | `/api/settings/preview-name` | `{"template":"...","stars":4,"tag":"走光","name":"标题","ext":"mp4"}` | `{"name":"4星-走光-标题.mp4"}`（模板实时预览，权威结果） |
+| GET | `/api/settings/validate` | 同 PUT 的 body（POST） | `{"ok":true}` / `{"ok":false,"errors":[...]}` |
+
+## 手机端
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/m` | 手机页（服务端渲染） |
+| GET | `/manifest.webmanifest`、`/sw.js`、`/icons/{192,512,maskable-512,180}.png` | PWA 资源，**不挂登录校验**（浏览器取它们时不带页面 cookie） |
+
+## 页面路由（非 API）
+
+| 路径 | 页面 |
+|---|---|
+| `/login` | 登录页 |
+| `/` → `/files` | PC 工作区（列表 + 播放器 + 整理条） |
+| `/organize` | 整理中心（计划 / 执行 / 历史 / 撤销） |
+| `/settings` | 设置 |
+| `/m` | 手机极简版 |
