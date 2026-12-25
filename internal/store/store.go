@@ -188,7 +188,7 @@ SELECT s.id, s.name, s.path, s.enabled,
  COUNT(m.id), COALESCE(SUM(m.watched),0), COALESCE(SUM(CASE WHEN m.rating>0 THEN 1 ELSE 0 END),0),
  COALESCE(SUM(CASE WHEN m.watched=1 AND m.rating=0 THEN 1 ELSE 0 END),0),
  COALESCE(SUM(CASE WHEN m.status='missing' THEN 1 ELSE 0 END),0)
-FROM source s LEFT JOIN media m ON m.source_id=s.id AND m.status!='deleted'
+FROM source s LEFT JOIN media m ON m.source_id=s.id AND m.status NOT IN ('deleted','organized')
 GROUP BY s.id ORDER BY s.name, s.id`)
 	if err != nil {
 		return nil, err
@@ -384,8 +384,13 @@ func (s *Store) Browse(ctx context.Context, p BrowseParams) (*BrowseResult, erro
 		where = append(where, `rel_path LIKE ? ESCAPE '\'`)
 		args = append(args, like)
 	}
+	// Move-organized files (status='organized') leave the source and are removed from the list.
+	// Copy-organized files remain on disk and follow keep_organized_in_list.
+	if p.Filter != "organized" {
+		where = append(where, "status!='organized'")
+	}
 	if !p.KeepOrganized {
-		where = append(where, "status!='organized' AND organized=0")
+		where = append(where, "organized=0")
 	}
 	switch p.Filter {
 	case "unwatched":

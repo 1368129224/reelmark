@@ -164,6 +164,25 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
         await sleep(100);
       }
       assert(fs.existsSync(path.join(target, '4星-精选-网页标题A.webm')), 'organised target file not created');
+      await page.waitForFunction(() => ![...document.querySelectorAll('.file-row .file-title')].some(n => n.textContent.includes('原片A')), null, { timeout: 6000 });
+
+      // Organise center preview must use server-saved tag/name.
+      await page.evaluate(async () => {
+        const b = await (await fetch('/api/browse?source=main')).json();
+        const c = b.items.find(i => i.name.includes('原片C'));
+        await fetch('/api/media/' + c.id + '/org-meta', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tag: '中心分类', name: '中心名字' }) });
+        await fetch('/api/media/' + c.id + '/rating', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ stars: 4 }) });
+        await fetch('/api/media/' + c.id + '/watched', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ watched: true }) });
+      });
+      await page.goto(base + '/organize');
+      await page.selectOption('#o-source', 'main');
+      await page.fill('#o-template', '{{ .Stars }}星-{{ .Tag }}-{{ .Name }}');
+      await page.click('#o-preview');
+      await page.waitForSelector('.plan-check');
+      const planCells = await page.evaluate(() => [...document.querySelectorAll('#o-plan-box tbody tr')].map(tr => tr.children[2].textContent));
+      assert(planCells.some(dst => dst.includes('4星-中心分类-中心名字.webm')), 'organise center preview must use saved tag/name: ' + JSON.stringify(planCells));
+      await page.goto(base + '/files');
+      await page.waitForSelector('.file-row[data-id]');
 
       // Navigate to subfolder and delete B with confirmation.
       await page.click('.file-row.dir-row:has-text("精选目录")');

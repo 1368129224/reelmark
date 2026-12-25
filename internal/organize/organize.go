@@ -221,6 +221,16 @@ func (e *Engine) planItem(m store.Media, p Params, root string, index int, now t
 		stars = 4
 	}
 	data := naming.TemplateData(stars, m.RelPath, m.Duration, m.Width, m.Height, index, m.SourceID, now)
+	// Prefer per-file category/tag and title saved on the server (workspace & PWA inputs).
+	if strings.TrimSpace(m.OrgTag) != "" {
+		data["Tag"] = naming.Sanitize(m.OrgTag)
+		data["RawTag"] = m.OrgTag
+	}
+	if strings.TrimSpace(m.Title) != "" && m.Title != "未命名" {
+		data["Name"] = naming.Sanitize(m.Title)
+		data["RawName"] = m.Title
+	}
+	// Explicit single-item override from the workspace form takes highest precedence.
 	if len(p.IDs) == 1 && p.Tag != "" {
 		data["Tag"] = naming.Sanitize(p.Tag)
 	}

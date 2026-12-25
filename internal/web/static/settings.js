@@ -127,7 +127,7 @@
     o.appendChild(inputField('最低评分 (1-5)', cfg.organize.min_stars, v => cfg.organize.min_stars = Number(v), { type: 'number', min: 1, max: 5 }));
     o.appendChild(inputField('已看阈值（% ，0 = 开播即算）', Math.round(cfg.playback.watched_threshold * 100), v => cfg.playback.watched_threshold = Number(v) / 100, { type: 'number', min: 0, max: 100 }));
     o.appendChild(checkField('一键整理要求已看', cfg.organize.require_watched, v => cfg.organize.require_watched = v));
-    o.appendChild(checkField('整理后保留在列表（加「已整理」标签）', cfg.organize.keep_organized_in_list, v => cfg.organize.keep_organized_in_list = v));
+    o.appendChild(checkField('复制整理后保留在列表（加「已整理」标签；移动整理始终移出列表）', cfg.organize.keep_organized_in_list, v => cfg.organize.keep_organized_in_list = v));
     o.appendChild(checkField('整理前二次确认', cfg.organize.confirm_organize, v => cfg.organize.confirm_organize = v));
     o.appendChild(checkField('记录续播进度', cfg.playback.save_progress, v => cfg.playback.save_progress = v));
     o.appendChild(checkField('标为未看时清零进度', cfg.playback.reset_progress_on_unwatch, v => cfg.playback.reset_progress_on_unwatch = v));
