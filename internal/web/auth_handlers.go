@@ -6,16 +6,45 @@ package web
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 
 	"github.com/1368129224/reelmark/internal/auth"
 )
 
+func isMobileUA(r *http.Request) bool {
+	ua := strings.ToLower(r.UserAgent())
+	return strings.Contains(ua, "mobi") || strings.Contains(ua, "iphone") || strings.Contains(ua, "android")
+}
+
+// safeLoginNext returns a local path (with base prefix) for post-login navigation.
+func (s *Server) safeLoginNext(r *http.Request) string {
+	switch strings.TrimSpace(r.URL.Query().Get("next")) {
+	case "/m":
+		return s.u("/m")
+	case "/files":
+		return s.u("/files")
+	case "/settings":
+		return s.u("/settings")
+	case "/organize":
+		return s.u("/organize")
+	case "/":
+		if isMobileUA(r) {
+			return s.u("/m")
+		}
+		return s.u("/files")
+	}
+	if isMobileUA(r) {
+		return s.u("/m")
+	}
+	return s.u("/files")
+}
+
 func (s *Server) handleLoginPage(w http.ResponseWriter, r *http.Request) {
 	if s.currentUser(r) {
-		http.Redirect(w, r, s.u("/files"), http.StatusFound)
+		http.Redirect(w, r, s.safeLoginNext(r), http.StatusFound)
 		return
 	}
-	s.render(w, http.StatusOK, "login.html", map[string]any{"Base": s.u(""), "Error": ""})
+	s.render(w, http.StatusOK, "login.html", map[string]any{"Base": s.u(""), "Next": s.safeLoginNext(r), "Error": ""})
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {

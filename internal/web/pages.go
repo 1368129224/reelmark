@@ -8,6 +8,15 @@ import (
 	"net/http"
 )
 
+// handleRootPage sends phones to the PWA view and desktops to the workspace.
+func (s *Server) handleRootPage(w http.ResponseWriter, r *http.Request) {
+	if isMobileUA(r) {
+		http.Redirect(w, r, s.u("/m"), http.StatusFound)
+		return
+	}
+	http.Redirect(w, r, s.u("/files"), http.StatusFound)
+}
+
 func (s *Server) handleFilesPage(w http.ResponseWriter, _ *http.Request) {
 	cfg := s.Config()
 	s.render(w, http.StatusOK, "files.html", map[string]any{"Base": s.u(""), "Sources": cfg.Sources, "Theme": cfg.UI.Theme})

@@ -243,6 +243,29 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
       assert(await page.evaluate(() => !!document.getElementById('m-target-root').offsetParent), 'target root editor available inside management sheet');
       await page.click('#m-close-tools');
 
+      // Fresh phone context: visiting /m unauthenticated must return to /m after login, not /files.
+      const phoneCtx = await browser.newContext({
+        viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
+        userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+      });
+      try {
+        const pp = await phoneCtx.newPage();
+        await pp.goto(base + '/');
+        await pp.waitForSelector('#login-btn');
+        await pp.fill('#password', 'password123');
+        await pp.click('#login-btn');
+        await pp.waitForURL('**/m', { timeout: 5000 });
+        await pp.waitForSelector('#m-open-tools');
+        // Desktop /files on narrow screen must still show a non-zero file list area.
+        await pp.goto(base + '/files');
+        await pp.waitForSelector('#file-list');
+        await pp.waitForTimeout(400);
+        const flH = await pp.evaluate(() => document.getElementById('file-list').getBoundingClientRect().height);
+        assert(flH >= 200, 'narrow /files sidebar file list must stay visible, got height ' + flH);
+      } finally {
+        await phoneCtx.close();
+      }
+
       console.log('E2E PASS: login, play UI, rating, path picker + create, remembered tag/name/target/subdir, focus dropdown (source+target), organise, delete, settings, PWA clean home + player sheet + organise');
     } finally {
       await browser.close();

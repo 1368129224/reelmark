@@ -213,7 +213,7 @@ func (s *Server) routes() {
 	s.mux.Handle("GET /api/media/{id}/transcode", s.requireAuth(http.HandlerFunc(s.handleTranscodeStatus)))
 	s.mux.Handle("GET /m", s.authPage(http.HandlerFunc(s.handleMobilePage)))
 
-	s.mux.Handle("GET /{$}", s.authPage(http.HandlerFunc(s.handleFilesPage)))
+	s.mux.Handle("GET /{$}", s.authPage(http.HandlerFunc(s.handleRootPage)))
 	s.mux.Handle("GET /files", s.authPage(http.HandlerFunc(s.handleFilesPage)))
 }
 
@@ -277,7 +277,7 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 func (s *Server) authPage(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !s.currentUser(r) {
-			http.Redirect(w, r, s.u("/login"), http.StatusFound)
+			http.Redirect(w, r, s.u("/login")+"?next="+url.QueryEscape(r.URL.RequestURI()), http.StatusFound)
 			return
 		}
 		next.ServeHTTP(w, r)
