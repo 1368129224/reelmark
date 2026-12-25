@@ -135,6 +135,8 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
       await page.waitForSelector('.path-dropdown:not([hidden])');
       await page.waitForFunction(() => document.querySelectorAll('.path-dropdown .dir-item').length > 0);
       assert((await page.locator('.path-dropdown .dir-name-btn').count()) > 0, 'source focus dropdown should list subdirectories');
+      const hostHint = await page.locator('.path-display > .host-path-hint:not([hidden])').first().textContent().catch(() => '');
+      assert(!hostHint || hostHint.includes('宿主机：'), 'host path hint should be present: ' + hostHint);
       await srcInput.evaluate(el => el.blur());
       await page.waitForSelector('.path-dropdown[hidden]', { state: 'attached' });
       const tgtInput = page.locator('#targets-list tbody tr').first().locator('.path-dropdown-host > input');

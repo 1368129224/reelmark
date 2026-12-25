@@ -10,6 +10,7 @@
     }
 
     const panel = el('div', { class: 'path-dropdown', hidden: true });
+    const hostHint = el('div', { class: 'muted host-path-hint path-dropdown-hostpath' });
     const crumbs = el('div', { class: 'breadcrumb path-dropdown-crumbs' });
     const errBox = el('div', { class: 'fail-text path-dropdown-error' });
     const list = el('div', { class: 'path-dropdown-list' });
@@ -17,7 +18,7 @@
     const createBtn = el('button', { type: 'button', class: 'small', text: '新建并选中' });
     const upBtn = el('button', { type: 'button', class: 'ghost small', text: '上一级' });
     const pickBtn = el('button', { type: 'button', class: 'small', text: '选择当前目录' });
-    panel.append(crumbs, errBox, el('div', { class: 'toolbar pathpicker-create' }, [newInput, createBtn]),
+    panel.append(crumbs, hostHint, errBox, el('div', { class: 'toolbar pathpicker-create' }, [newInput, createBtn]),
       el('div', { class: 'toolbar path-dropdown-actions' }, [upBtn, pickBtn]), list);
     container.appendChild(panel);
 
@@ -51,6 +52,8 @@
       try {
         const data = await api('/api/dirs/browse', { method: 'POST', body: { root, sub } });
         current = data;
+        hostHint.textContent = data.host_path ? '宿主机：' + data.host_path : '';
+        hostHint.hidden = !data.host_path;
         render(data);
         panel.hidden = false;
       } catch (e) {
@@ -93,7 +96,7 @@
       if (!data.dirs.length) list.appendChild(el('div', { class: 'muted', text: '当前目录下没有子文件夹，可在上方新建。' }));
       for (const d of data.dirs) {
         list.appendChild(el('div', { class: 'dir-item' }, [
-          el('button', { type: 'button', class: 'dir-name-btn', text: '📁 ' + d.name, title: d.abs_path, onclick: () => choose(d.abs_path) }),
+          el('button', { type: 'button', class: 'dir-name-btn', text: '📁 ' + d.name, title: d.host_path ? '宿主机：' + d.host_path : d.abs_path, onclick: () => choose(d.abs_path) }),
           el('div', { style: 'display:flex;gap:.35rem' }, [
             el('button', { type: 'button', class: 'ghost small', text: '进入', onclick: () => { sub = d.path; load(); } }),
             el('button', { type: 'button', class: 'small', text: '选择', onclick: () => choose(d.abs_path) }),

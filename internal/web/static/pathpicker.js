@@ -11,6 +11,7 @@
     const listBox = el('div', { class: 'dir-list' });
     const crumbBox = el('div', { class: 'breadcrumb' });
     const curPath = el('p', { class: 'muted pathpicker-current' });
+    const hostPath = el('p', { class: 'muted host-path-hint' });
     const errBox = el('div', { class: 'fail-text pathpicker-error' });
     const newInput = el('input', { type: 'text', placeholder: '新文件夹名称', class: 'grow', 'aria-label': '新文件夹名称' });
     const upBtn = el('button', { type: 'button', class: 'ghost small', text: '上一级' });
@@ -19,7 +20,7 @@
 
     const modal = el('div', { class: 'modal pathpicker-modal', role: 'dialog', 'aria-modal': 'true' }, [
       el('div', { class: 'section-title' }, [el('h2', { text: opts.title || '选择子目录' }), el('button', { type: 'button', class: 'ghost small', text: '✕', title: '关闭', onclick: () => close() })]),
-      crumbBox, curPath, errBox,
+      crumbBox, curPath, hostPath, errBox,
       el('div', { class: 'toolbar pathpicker-create' }, [newInput, createBtn]),
       el('div', { class: 'toolbar', style: 'justify-content:space-between' }, [
         upBtn,
@@ -58,6 +59,8 @@
         c.appendChild(el('button', { type: 'button', text: seg, onclick: () => { rel = targetRel; load(); } }));
       }
       curPath.textContent = data.abs_path;
+      hostPath.textContent = data.host_path ? '宿主机：' + data.host_path : '';
+      hostPath.hidden = !data.host_path;
       upBtn.disabled = !rel;
       upBtn.onclick = () => { rel = data.parent || ''; load(); };
       chooseCurBtn.onclick = () => resultFor(data.path, data.abs_path);
@@ -68,7 +71,7 @@
       if (!data.dirs.length) box.appendChild(el('p', { class: 'muted', text: '当前目录下没有子文件夹，可在上方新建。' }));
       for (const d of data.dirs) {
         box.appendChild(el('div', { class: 'dir-item' }, [
-          el('button', { type: 'button', class: 'dir-name-btn', text: '📁 ' + d.name, title: '进入 ' + d.name, onclick: () => { rel = d.path; load(); } }),
+          el('button', { type: 'button', class: 'dir-name-btn', text: '📁 ' + d.name, title: d.host_path ? '宿主机：' + d.host_path : '进入 ' + d.name, onclick: () => { rel = d.path; load(); } }),
           el('div', { style: 'display:flex;gap:.35rem' }, [
             el('button', { type: 'button', class: 'ghost small', text: '进入', onclick: () => { rel = d.path; load(); } }),
             el('button', { type: 'button', class: 'small', text: '选择', onclick: () => resultFor(d.path, d.abs_path) }),
@@ -83,7 +86,7 @@
         const data = await api('/api/targets/' + encodeURIComponent(opts.targetId) + '/subdirs?path=' + encodeURIComponent(rel));
         renderCrumbs(data); renderList(data);
       } catch (e) {
-        clear(listBox); clear(crumbBox); curPath.textContent = '';
+        clear(listBox); clear(crumbBox); curPath.textContent = ''; hostPath.hidden = true;
         errBox.textContent = e.message;
         // Offer one-click creation of the missing target root/subdir.
         const createRoot = el('button', { type: 'button', class: 'small', text: '创建该目录', onclick: async () => {

@@ -236,12 +236,13 @@ func (s *Server) handleTargetSubdirs(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	dirs, err := s.listBrowseDirs(configTargetPath(s.opts.ConfigPath, t.Path), abs, rel)
+	dirs, err := s.listBrowseDirs(configTargetPath(s.opts.ConfigPath, t.Path), abs, rel, hostMounts())
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "读取目录失败: " + err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"target_id": t.ID, "path": rel, "abs_path": abs, "parent": browseParent(rel), "dirs": dirs,
+		"host_path": hostPathFor(abs, hostMounts()),
 	})
 }

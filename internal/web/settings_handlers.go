@@ -37,7 +37,34 @@ func (s *Server) SanitisedConfig() *config.Config {
 }
 
 func (s *Server) handleSettingsGet(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, s.SanitisedConfig())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"config":     s.SanitisedConfig(),
+		"host_paths": s.resolveHostPaths(),
+	})
+}
+
+// resolveHostPaths maps configured container paths to host paths via mountinfo.
+type hostPathInfo struct {
+	Container string `json:"container"`
+	Host      string `json:"host"`
+}
+
+func (s *Server) resolveHostPaths() map[string]hostPathInfo {
+	mounts := hostMounts()
+	out := map[string]hostPathInfo{}
+	for _, src := range s.Config().Sources {
+		p := config.ResolvePath(s.opts.ConfigPath, src.Path)
+		if hp := hostPathFor(p, mounts); hp != "" {
+			out["source:"+src.ID] = hostPathInfo{Container: p, Host: hp}
+		}
+	}
+	for _, tgt := range s.Config().Targets {
+		p := config.ResolvePath(s.opts.ConfigPath, tgt.Path)
+		if hp := hostPathFor(p, mounts); hp != "" {
+			out["target:"+tgt.ID] = hostPathInfo{Container: p, Host: hp}
+		}
+	}
+	return out
 }
 
 func (s *Server) mergeSettings(body []byte) (*config.Config, error) {
@@ -157,6 +184,7 @@ func (s *Server) handleTestPaths(w http.ResponseWriter, r *http.Request) {
 		Message string `json:"message"`
 	}
 	results := []result{}
+	mounts := hostMounts()
 	for _, src := range next.Sources {
 		p := config.ResolvePath(s.opts.ConfigPath, src.Path)
 		st, err := os.Stat(p)
@@ -168,6 +196,9 @@ func (s *Server) handleTestPaths(w http.ResponseWriter, r *http.Request) {
 			} else {
 				msg = "不是目录"
 			}
+		}
+		if hp := hostPathFor(p, mounts); hp != "" {
+			msg += " · 宿主机：" + hp
 		}
 		results = append(results, result{src.ID, "source", p, ok, msg})
 	}
@@ -189,6 +220,9 @@ func (s *Server) handleTestPaths(w http.ResponseWriter, r *http.Request) {
 				_ = f.Close()
 				_ = os.Remove(tmp)
 			}
+		}
+		if hp := hostPathFor(p, mounts); hp != "" {
+			msg += " · 宿主机：" + hp
 		}
 		results = append(results, result{t.ID, "target", p, ok, msg})
 	}

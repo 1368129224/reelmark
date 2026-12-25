@@ -2,7 +2,7 @@
   'use strict';
   const RM = window.RM; if (!RM || !document.getElementById('save-settings-btn')) return;
   const $ = id => document.getElementById(id), { api, el, clear, toast } = RM;
-  let cfg = null, previewTimers = {};
+  let cfg = null, previewTimers = {}, hostPaths = {};
 
   function inputField(labelText, value, oninput, opts = {}) {
     const input = el('input', Object.assign({ value: value === undefined || value === null ? '' : value }, opts));
@@ -23,17 +23,38 @@
   }
   function removeBtn(onclick) { return el('button', { type: 'button', class: 'danger small', text: '移除', onclick }); }
 
-  function makePathInput(value) {
+  function pathCell(containerPath, key) {
+    const wrap = el('div', { class: 'path-display' });
+    const hint = el('div', { class: 'muted host-path-hint' });
+    const updateHint = (containerVal) => {
+      const info = hostPaths[key];
+      const val = containerVal.trim();
+      if (info && val && val.startsWith(info.container)) {
+        hint.textContent = '宿主机：' + (info.host + val.slice(info.container.length));
+        hint.hidden = false;
+      } else {
+        hint.hidden = true;
+      }
+    };
+    const { host, input } = makePathInput(containerPath, updateHint);
+    const panel = el('div', { class: 'path-dropdown', hidden: true });
+    host.appendChild(panel);
+    wrap.append(host, hint);
+    updateHint(containerPath);
+    return { wrap, input, updateHint };
+  }
+  function makePathInput(value, onInput) {
     const host = el('div', { class: 'path-dropdown-host' });
-    const input = el('input', { value, oninput: e => { markDirty(); }, style: 'width:100%;min-width:190px' });
+    const input = el('input', { value, oninput: () => { markDirty(); if (onInput) onInput(input.value); }, style: 'width:100%;min-width:190px' });
     host.appendChild(input);
     return { host, input };
   }
-  function sourcePathInput(s) {
-    const { host, input } = makePathInput(s.path);
-    input.addEventListener('input', () => { s.path = input.value; });
-    window.RMPathDropdown.attach(input, { host });
-    return host;
+  function sourcePathInput(s, key) {
+    const { wrap, updateHint } = pathCell(s.path, key);
+    const input = wrap.querySelector('input');
+    window.RMPathDropdown.attach(input, { host: wrap.querySelector('.path-dropdown-host'), hide: () => {} });
+    input.addEventListener('input', () => { s.path = input.value; updateHint(input.value); });
+    return wrap;
   }
 
   function renderSources() {
@@ -46,7 +67,7 @@
       tb.appendChild(el('tr', {}, [
         el('td', {}, el('input', { value: s.id, oninput: e => { s.id = e.target.value; markDirty(); }, style: 'width:100px' })),
         el('td', {}, el('input', { value: s.name, oninput: e => { s.name = e.target.value; markDirty(); }, style: 'width:110px' })),
-        el('td', {}, sourcePathInput(s)),
+        el('td', {}, sourcePathInput(s, 'source:' + s.id)),
         el('td', {}, el('input', { type: 'checkbox', checked: s.enabled, onchange: e => { s.enabled = e.target.checked; markDirty(); } })),
         el('td', {}, el('input', { value: (s.exclude || []).join(', '), onchange: e => { s.exclude = e.target.value.split(',').map(x => x.trim()).filter(Boolean); markDirty(); }, style: 'width:150px' })),
         el('td', {}, removeBtn(() => { cfg.sources.splice(i, 1); markDirty(); renderSources(); })),
@@ -73,8 +94,9 @@
       const mkMode = el('select', { onchange: e => { t.mode = e.target.value; markDirty(); } }, [el('option', { value: 'move', text: '移动', selected: t.mode === 'move' }), el('option', { value: 'copy', text: '复制', selected: t.mode === 'copy' })]);
       const mkConflict = el('select', { onchange: e => { t.on_conflict = e.target.value; markDirty(); } }, ['rename', 'suffix', 'skip', 'overwrite'].map(v => el('option', { value: v, text: v, selected: t.on_conflict === v })));
       previewIt();
-      const { host: pathHost, input: pathInput } = makePathInput(t.path);
-      pathInput.addEventListener('input', () => { t.path = pathInput.value; });
+      const { wrap: pathCellEl, updateHint } = pathCell(t.path, 'target:' + t.id);
+      const pathInput = pathCellEl.querySelector('input');
+      pathInput.addEventListener('input', () => { t.path = pathInput.value; updateHint(pathInput.value); });
       const browseBtn = el('button', { type: 'button', class: 'ghost small target-root-browse', 'data-id': t.id, text: '📁 选/建', title: '从弹窗选择或新建目标目录', onclick: async () => {
         try {
           const existing = await api('/api/targets');
@@ -84,12 +106,13 @@
           } });
         } catch (e) { toast(e.message, true); }
       } });
+      const pathHost = pathCellEl.querySelector('.path-dropdown-host');
       window.RMPathDropdown.attach(pathInput, { host: pathHost, hide: () => { browseBtn.hidden = true; } });
       pathHost.appendChild(browseBtn);
       tb.appendChild(el('tr', {}, [
         el('td', {}, el('input', { value: t.id, oninput: e => { t.id = e.target.value; markDirty(); }, style: 'width:90px' })),
         el('td', {}, el('input', { value: t.name, oninput: e => { t.name = e.target.value; markDirty(); }, style: 'width:100px' })),
-        el('td', {}, pathHost),
+        el('td', {}, pathCellEl),
         el('td', {}, mkMode), el('td', {}, mkConflict),
         el('td', {}, [el('input', { value: t.template, oninput: e => { t.template = e.target.value; markDirty(); previewIt(); }, style: 'width:100%;min-width:240px' }), preview]),
         el('td', {}, el('input', { value: t.subdir_template || '', oninput: e => { t.subdir_template = e.target.value; markDirty(); previewIt(); }, style: 'min-width:140px' })),
@@ -128,7 +151,9 @@
   function markDirty() { $('dirty-status').textContent = '● 有未保存的修改'; }
 
   async function load() {
-    cfg = await api('/api/settings');
+    const data = await api('/api/settings');
+    cfg = data.config || data;
+    hostPaths = data.host_paths || {};
     renderSources(); renderTargets(); renderForms();
     $('dirty-status').textContent = '配置已加载';
   }

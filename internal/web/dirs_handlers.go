@@ -37,7 +37,7 @@ func (s *Server) resolveBrowseDirs(in browseDirsInput) (root, abs, rel string, e
 	return root, abs, rel, nil
 }
 
-func (s *Server) listBrowseDirs(root, abs, rel string) ([]map[string]string, error) {
+func (s *Server) listBrowseDirs(root, abs, rel string, mounts []hostMount) ([]map[string]string, error) {
 	entries, err := os.ReadDir(abs) // #nosec G304 -- SafeJoin confined to configured root
 	if err != nil {
 		return nil, err
@@ -56,8 +56,9 @@ func (s *Server) listBrowseDirs(root, abs, rel string) ([]map[string]string, err
 		if rel != "" {
 			relDir = rel + "/" + e.Name()
 		}
+		hp := hostPathFor(absDir, mounts)
 		dirs = append(dirs, map[string]string{
-			"name": e.Name(), "path": filepath.ToSlash(relDir), "abs_path": absDir,
+			"name": e.Name(), "path": filepath.ToSlash(relDir), "abs_path": absDir, "host_path": hp,
 		})
 	}
 	sort.Slice(dirs, func(i, j int) bool { return strings.ToLower(dirs[i]["name"]) < strings.ToLower(dirs[j]["name"]) })
@@ -84,13 +85,14 @@ func (s *Server) handleBrowseDirs(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	dirs, err := s.listBrowseDirs(root, abs, rel)
+	dirs, err := s.listBrowseDirs(root, abs, rel, hostMounts())
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "读取目录失败: " + err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"root": root, "path": rel, "abs_path": abs, "parent": browseParent(rel), "dirs": dirs,
+		"host_path": hostPathFor(abs, hostMounts()),
 	})
 }
 
@@ -119,5 +121,5 @@ func (s *Server) handleBrowseMkdir(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": filepath.ToSlash(rel), "abs_path": dst})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": filepath.ToSlash(rel), "abs_path": dst, "host_path": hostPathFor(dst, hostMounts())})
 }
