@@ -149,3 +149,21 @@ func (s *Store) MediaCandidates(ctx context.Context, sourceID, dir string, minSt
 	}
 	return out, rows.Err()
 }
+
+// SetOrgMeta persists per-file organise fields (category/tag, name, stars/suffix flag).
+// Empty tag/name or zero stars clear the stored value so it falls back to defaults.
+func (s *Store) SetOrgMeta(ctx context.Context, id int64, tag, title string, stars int, suffix bool) (Media, error) {
+	cur, err := s.GetMedia(ctx, id)
+	if err != nil {
+		return cur, err
+	}
+	if stars < 0 || stars > 5 {
+		stars = 0
+	}
+	tag = strings.TrimSpace(tag)
+	title = strings.TrimSpace(title)
+	cur.Title = title
+	cur.OrgTag, cur.OrgStars = tag, stars
+	_, err = s.db.ExecContext(ctx, `UPDATE media SET org_tag=?, org_stars=?, title=? WHERE id=?`, tag, stars, cur.Title, id)
+	return cur, err
+}

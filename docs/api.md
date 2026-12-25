@@ -38,6 +38,7 @@
 | GET | `/api/media/{id}/stream` | `?download=1` 或 `?variant=540p\|720p\|1080p` | `200`/`206` 流；支持 `Range`、`If-Range`、`ETag`；`404` 文件不在或转码未就绪 |
 | POST | `/api/media/{id}/rating` | `{"stars":0..5}` | `{"ok":true,"stars":4}` |
 | POST | `/api/media/{id}/watched` | `{"watched":true\|false}` | `{"ok":true,"watched":true}` |
+| POST | `/api/media/{id}/org-meta` | `{"tag":"走光","name":"标题","stars":4,"suffix":false}` | 持久化该文件的整理分类/名字/整理星级，返回 `{"ok":true,"org_tag":...,"org_stars":...,"title":...}` |
 | POST | `/api/media/{id}/progress` | `{"position":123.4,"duration":600,"width":1920,"height":1080}` | `{"ok":true,"watched":false,"position":123.4}`（服务端按阈值判定是否置已看） |
 | POST | `/api/media/{id}/duration` | `{"duration":600,"width":1920,"height":1080}` | `{"ok":true}`（`loadedmetadata` 时写一次元数据） |
 | DELETE | `/api/media/{id}` | `?confirm=1` | `{"ok":true,"deleted":1}`；`400` 缺 `confirm` 且配置要求确认 |
@@ -51,6 +52,7 @@
   "name": "clip.mp4", "title": "clip", "size": 12345678, "mtime": 1798162306,
   "ext": ".mp4", "kind": "video", "duration": 600, "width": 1920, "height": 1080,
   "rating": 4, "watched": true, "watched_at": 1798162306, "rated_at": 1798162307,
+  "org_tag": "走光", "org_stars": 4, "title": "标题",
   "position": 0, "status": "present", "organized": false, "organized_to": ""
 }
 ```

@@ -73,19 +73,36 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
       await page.waitForFunction(() => document.getElementById('org-subdir').value === '记忆子目录');
       assert(fs.existsSync(path.join(target, '记忆子目录')), 'picker-created folder missing on disk');
 
-      // Tag / name / target / subdir persist across reload and selecting another file.
-      await page.fill('#org-tag', '记住Tag');
-      await page.fill('#org-name', '记住名字');
+      // Target + subdir remembered in browser; tag/name/stars persisted per file on server.
       await page.selectOption('#org-target', 'lib');
+      await page.click('.file-row[data-id]:has-text("原片A")');
+      await page.waitForSelector('#video-player:not([hidden])');
+      await page.fill('#org-tag', '服务端分类');
+      await page.fill('#org-name', '服务端名称');
+      await page.locator('#org-stars .star-btn').nth(3).click();
+      await page.click('#watched-toggle');
+      await page.waitForTimeout(700);
+      let srv;
+      for (let i = 0; i < 40; i++) {
+        srv = await page.evaluate(async () => {
+          const b = await (await fetch('/api/browse?source=main')).json();
+          const it = b.items.find(i => i.name.includes('原片A'));
+          return [it.watched, it.org_tag, it.title, it.org_stars];
+        });
+        if (JSON.stringify(srv) === JSON.stringify([true, '服务端分类', '服务端名称', 4])) break;
+        await sleep(200);
+      }
+      assert(JSON.stringify(srv) === JSON.stringify([true, '服务端分类', '服务端名称', 4]), 'org meta not persisted on server: ' + JSON.stringify(srv));
       await page.reload();
       await page.waitForSelector('.file-row[data-id]');
       await page.waitForFunction(() => document.getElementById('org-target').options.length > 0);
-      let mem = await page.evaluate(() => [document.getElementById('org-tag').value, document.getElementById('org-name').value, document.getElementById('org-target').value, document.getElementById('org-subdir').value]);
-      assert(JSON.stringify(mem) === JSON.stringify(['记住Tag', '记住名字', 'lib', '记忆子目录']), 'persisted values mismatch after reload: ' + JSON.stringify(mem));
+      let mem = await page.evaluate(() => [document.getElementById('org-target').value, document.getElementById('org-subdir').value]);
+      assert(JSON.stringify(mem) === JSON.stringify(['lib', '记忆子目录']), 'target/subdir memory mismatch after reload: ' + JSON.stringify(mem));
       await page.click('.file-row[data-id]:has-text("原片A")');
+      await page.waitForSelector('#video-player:not([hidden])');
       await page.waitForTimeout(250);
-      mem = await page.evaluate(() => [document.getElementById('org-tag').value, document.getElementById('org-name').value, document.getElementById('org-subdir').value]);
-      assert(mem[0] === '记住Tag' && mem[1] === '记住名字' && mem[2] === '记忆子目录', 'selecting another file overwrote remembered tag/name/subdir');
+      let shown = await page.evaluate(() => [document.getElementById('org-tag').value, document.getElementById('org-name').value, document.getElementById('name-preview').textContent]);
+      assert(shown[0] === '服务端分类' && shown[1] === '服务端名称' && shown[2].includes('4星-服务端分类-服务端名称'), 'org meta not restored after reload: ' + JSON.stringify(shown));
       await page.fill('#org-subdir', ''); // clear test subdir for root organise assertion below
       // Open root file A.
       await page.click('.file-row[data-id]:has-text("原片A")');

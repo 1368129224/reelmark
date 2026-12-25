@@ -180,6 +180,7 @@ func (s *Server) routes() {
 	s.mux.Handle("GET /api/media/{id}", s.requireAuth(http.HandlerFunc(s.handleMediaGet)))
 	s.mux.Handle("GET /api/media/{id}/stream", s.requireAuth(http.HandlerFunc(s.handleStream)))
 	s.mux.Handle("POST /api/media/{id}/rating", s.requireAuth(s.checkOrigin(http.HandlerFunc(s.handleRating))))
+	s.mux.Handle("POST /api/media/{id}/org-meta", s.requireAuth(s.checkOrigin(http.HandlerFunc(s.handleOrgMeta))))
 	s.mux.Handle("POST /api/media/{id}/watched", s.requireAuth(s.checkOrigin(http.HandlerFunc(s.handleSetWatched))))
 	s.mux.Handle("POST /api/media/{id}/progress", s.requireAuth(s.checkOrigin(http.HandlerFunc(s.handleProgress))))
 	s.mux.Handle("POST /api/media/{id}/duration", s.requireAuth(s.checkOrigin(http.HandlerFunc(s.handleMediaDuration))))

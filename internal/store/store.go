@@ -26,6 +26,8 @@ type Media struct {
 	RelPath     string  `json:"rel_path"`
 	Name        string  `json:"name"`
 	Title       string  `json:"title"`
+	OrgTag      string  `json:"org_tag"`
+	OrgStars    int     `json:"org_stars"`
 	Size        int64   `json:"size"`
 	Mtime       int64   `json:"mtime"`
 	Ext         string  `json:"ext"`
@@ -112,6 +114,9 @@ CREATE TABLE IF NOT EXISTS media (
   status TEXT NOT NULL DEFAULT 'present',
   deleted_at INTEGER NOT NULL DEFAULT 0,
   last_scan INTEGER NOT NULL DEFAULT 0,
+  org_tag TEXT NOT NULL DEFAULT '',
+  org_stars INTEGER NOT NULL DEFAULT 0,
+  title TEXT NOT NULL DEFAULT '',
   UNIQUE(source_id, rel_path)
 );
 CREATE INDEX IF NOT EXISTS idx_media_state ON media(status, watched, rating);
@@ -137,6 +142,13 @@ CREATE TABLE IF NOT EXISTS transcode (
 CREATE TABLE IF NOT EXISTS setting (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS audit_log (id INTEGER PRIMARY KEY, created_at INTEGER NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL);
 `)
+	for _, stmt := range []string{
+		`ALTER TABLE media ADD COLUMN org_tag TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE media ADD COLUMN org_stars INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE media ADD COLUMN title TEXT NOT NULL DEFAULT ''`,
+	} {
+		_, _ = s.db.Exec(stmt) // ignore "duplicate column" on subsequent starts
+	}
 	return err
 }
 
@@ -300,21 +312,27 @@ func mediaKind(ext string) string {
 	return ""
 }
 
-const mediaCols = `id,source_id,rel_path,size,mtime_ns,ext,duration,width,height,rating,rated_at,watched,watched_at,position,status,organized,organized_to,organized_at`
+const mediaCols = `id,source_id,rel_path,size,mtime_ns,ext,duration,width,height,rating,rated_at,watched,watched_at,position,status,organized,organized_to,organized_at,org_tag,org_stars,title`
 
 func scanMedia(rows interface{ Scan(...any) error }) (Media, error) {
 	var m Media
 	var watched, org int
 	err := rows.Scan(&m.ID, &m.SourceID, &m.RelPath, &m.Size, &m.Mtime, &m.Ext, &m.Duration, &m.Width, &m.Height,
-		&m.Rating, &m.RatedAt, &watched, &m.WatchedAt, &m.Position, &m.Status, &org, &m.OrganizedTo, &m.OrganizedAt)
+		&m.Rating, &m.RatedAt, &watched, &m.WatchedAt, &m.Position, &m.Status, &org, &m.OrganizedTo, &m.OrganizedAt, &m.OrgTag, &m.OrgStars, &m.Title)
+	if err != nil {
+		return m, err
+	}
 	m.Watched = watched != 0
 	m.Organized = org != 0
 	m.Name = path.Base(m.RelPath)
+	if m.Title == "" {
+		m.Title = naming.DefaultName(m.Name)
+	}
 	m.Kind = mediaKind(m.Ext)
 	if m.Kind == "" {
 		m.Kind = "other"
 	}
-	return m, err
+	return m, nil
 }
 
 type BrowseParams struct {
@@ -409,7 +427,6 @@ func (s *Store) Browse(ctx context.Context, p BrowseParams) (*BrowseResult, erro
 		if err != nil {
 			return nil, err
 		}
-		m.Title = naming.DefaultName(m.Name)
 		items = append(items, m)
 	}
 	if err := rows.Err(); err != nil {
@@ -480,7 +497,6 @@ func (s *Store) GetMedia(ctx context.Context, id int64) (Media, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return Media{}, ErrNotFound
 	}
-	m.Title = naming.DefaultName(m.Name)
 	return m, err
 }
 

@@ -132,6 +132,34 @@ func (s *Server) handleRating(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "stars": body.Stars})
 }
 
+// POST /api/media/{id}/org-meta persists per-file organise fields on the server.
+func (s *Server) handleOrgMeta(w http.ResponseWriter, r *http.Request) {
+	m, ok := s.mediaFromPath(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Tag    string `json:"tag"`
+		Name   string `json:"name"`
+		Stars  *int   `json:"stars"`
+		Suffix bool   `json:"suffix"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
+		return
+	}
+	stars := m.OrgStars
+	if body.Stars != nil {
+		stars = *body.Stars
+	}
+	updated, err := s.db.SetOrgMeta(r.Context(), m.ID, body.Tag, body.Name, stars, body.Suffix)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "org_tag": updated.OrgTag, "org_stars": updated.OrgStars, "title": updated.Title})
+}
+
 func (s *Server) handleSetWatched(w http.ResponseWriter, r *http.Request) {
 	m, ok := s.mediaFromPath(w, r)
 	if !ok {

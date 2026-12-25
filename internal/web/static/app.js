@@ -6,7 +6,7 @@
   const state = {
     sources: [], targets: [], items: [], dirs: [], source: localStorage.getItem('rm.source') || '',
     dir: '', q: '', filter: '', sort: 'name', order: 'asc', page: 1, pageSize: 200, total: 0,
-    current: null, checked: new Set(), orgStars: 4, lastProgressSent: 0, scanning: false,
+    current: null, checked: new Set(), orgStars: 4, lastProgressSent: 0, scanning: false, orgMetaTimer: null,
   };
   const prefs = JSON.parse(localStorage.getItem('rm.prefs') || '{}');
   if (prefs.sort) { state.sort = prefs.sort; state.order = prefs.order || 'asc'; }
@@ -203,6 +203,7 @@
     activePlayer = item.kind === 'audio' ? $('audio-player') : $('video-player');
     if (prev !== activePlayer) { prev.pause(); prev.removeAttribute('src'); prev.load(); prev.hidden = true; prev.dataset.mediaId = ''; }
     $('video-player').dataset.mediaId = ''; $('audio-player').dataset.mediaId = '';
+    clearTimeout(state.orgMetaTimer);
     state.current = item; state.lastProgressSent = 0;
     $('empty-stage').hidden = true; $('decode-error').hidden = true;
     activePlayer.hidden = false; activePlayer.dataset.mediaId = String(item.id);
@@ -224,13 +225,15 @@
     $('stage-download').href = base + '/api/media/' + item.id + '/stream?download=1';
     $('download-link').href = base + '/api/media/' + item.id + '/stream?download=1';
     $('watched-toggle').disabled = false;
-    let rememberedTag = localStorage.getItem('rm.orgTag');
-    if (rememberedTag === null) { rememberedTag = defaultTag(item.rel_path); localStorage.setItem('rm.orgTag', rememberedTag); }
-    let rememberedName = localStorage.getItem('rm.orgName');
-    if (rememberedName === null) { rememberedName = item.title || deriveTitle(item.name); localStorage.setItem('rm.orgName', rememberedName); }
-    $('org-tag').value = rememberedTag;
-    $('org-name').value = rememberedName;
+    state.orgStars = item.org_stars > 0 && item.org_stars <= 5 ? item.org_stars : (state.orgStars || 4);
+    // Server values take precedence; a fresh file uses derived defaults once.
+    const serverTag = item.org_tag || '';
+    const serverName = item.title || '';
+    if (serverTag) $('org-tag').value = serverTag;
+    else $('org-tag').value = defaultTag(item.rel_path);
+    $('org-name').value = serverName || deriveTitle(item.name);
     updatePlayerButtons(); updatePlayerRating(); renderList();
+    if (!serverTag || !serverName) saveOrgMeta();
   }
   async function sendProgress(item, player, playing, force = false) {
     if (!player.dataset.mediaId) return;
@@ -260,7 +263,20 @@
     const dice = $('org-dice') && $('org-dice').checked ? '-xxxxxx' : '';
     if ($('name-preview')) $('name-preview').textContent = n + '星-' + tag + '-' + name + dice + ext;
     const os = $('org-stars');
-    if (os) { clear(os); os.replaceChildren(...starsNode(n, (s) => { state.orgStars = s || 4; updatePreview(); }).childNodes); }
+    if (os) { clear(os); os.replaceChildren(...starsNode(n, (s) => { state.orgStars = s || 4; updatePreview(); saveOrgMeta(); }).childNodes); }
+  }
+
+  function saveOrgMeta() {
+    const item = state.current;
+    if (!item || !$('org-tag') || !$('org-name')) return;
+    clearTimeout(state.orgMetaTimer);
+    state.orgMetaTimer = setTimeout(async () => {
+      const cur = state.current;
+      if (!cur || cur.id !== item.id) return;
+      const body = { tag: $('org-tag').value.trim() || defaultTag(cur.rel_path), name: $('org-name').value.trim() || deriveTitle(cur.name), stars: state.orgStars, suffix: !!($('org-dice') && $('org-dice').checked) };
+      // Only persist once user has interacted or file already has server meta; avoids overwriting on auto-select.
+      try { await api('/api/media/' + item.id + '/org-meta', { method: 'POST', body }); } catch (e) { toast(e.message, true); }
+    }, 400);
   }
 
   // Batch & toolbar events
@@ -290,12 +306,9 @@
     $('watched-toggle').onclick = () => { if (state.current) toggleWatched(state.current); };
     $('prev-btn').onclick = () => moveRelative(-1);
     $('next-btn').onclick = () => moveRelative(1);
-    const savedTag = localStorage.getItem('rm.orgTag'), savedName = localStorage.getItem('rm.orgName');
-    if (savedTag !== null) $('org-tag').value = savedTag;
-    if (savedName !== null) $('org-name').value = savedName;
-    $('org-tag').addEventListener('input', () => { localStorage.setItem('rm.orgTag', $('org-tag').value); updatePreview(); });
-    $('org-name').addEventListener('input', () => { localStorage.setItem('rm.orgName', $('org-name').value); updatePreview(); });
-    $('org-dice').addEventListener('input', updatePreview);
+    $('org-tag').addEventListener('input', () => { updatePreview(); saveOrgMeta(); });
+    $('org-name').addEventListener('input', () => { updatePreview(); saveOrgMeta(); });
+    $('org-dice').addEventListener('input', () => { updatePreview(); saveOrgMeta(); });
     if ($('org-target')) $('org-target').onchange = () => { localStorage.setItem('rm.target', $('org-target').value); restoreWorkspaceTargetSubdir(); };
     if ($('org-subdir')) $('org-subdir').addEventListener('input', () => saveWorkspaceTarget($('org-subdir').value));
     if ($('org-subdir-browse')) $('org-subdir-browse').onclick = () => {
@@ -305,7 +318,7 @@
       } });
     };
     $('org-dice').checked = localStorage.getItem('rm.dice') === '1';
-    $('org-dice').addEventListener('change', () => localStorage.setItem('rm.dice', $('org-dice').checked ? '1' : '0'));
+    $('org-dice').addEventListener('change', () => saveOrgMeta());
     initTranscodeUI();
     if ($('organize-btn')) $('organize-btn').onclick = () => organizeFromWorkspace(state.current ? [state.current.id] : []);
     if ($('delete-btn')) $('delete-btn').onclick = () => deleteFromWorkspace();
