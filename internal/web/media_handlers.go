@@ -18,6 +18,7 @@ import (
 
 	"github.com/1368129224/reelmark/internal/config"
 	"github.com/1368129224/reelmark/internal/naming"
+	"github.com/1368129224/reelmark/internal/organize"
 	"github.com/1368129224/reelmark/internal/store"
 )
 
@@ -215,10 +216,12 @@ func (s *Server) handleMediaDuration(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleBatch(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		IDs     []int64 `json:"ids"`
-		Action  string  `json:"action"`
-		Stars   int     `json:"stars"`
-		Watched bool    `json:"watched"`
+		IDs      []int64 `json:"ids"`
+		Action   string  `json:"action"`
+		Stars    int     `json:"stars"`
+		Watched  bool    `json:"watched"`
+		Confirm  bool    `json:"confirm"`
+		TargetID string  `json:"target_id"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20)).Decode(&body); err != nil || len(body.IDs) == 0 || len(body.IDs) > 5000 {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "ids 不能为空（单批最多 5000）"})
@@ -239,6 +242,38 @@ func (s *Server) handleBatch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "updated": n, "failed": []any{}})
+	case "delete":
+		if s.Config().UI.ConfirmDelete && !body.Confirm {
+			medias := map[int64]store.Media{}
+			medias, _ = s.db.MediaPaths(r.Context(), body.IDs)
+			var size int64
+			for _, m := range medias {
+				size += m.Size
+			}
+			writeJSON(w, http.StatusConflict, map[string]any{"need_confirm": true, "count": len(medias), "total_size": size})
+			return
+		}
+		deleted, failed := 0, []map[string]any{}
+		for _, id := range body.IDs {
+			m, err := s.db.GetMedia(r.Context(), id)
+			if err != nil {
+				failed = append(failed, map[string]any{"id": id, "error": "不存在"})
+				continue
+			}
+			if err := s.deleteMediaFile(r.Context(), m); err != nil {
+				failed = append(failed, map[string]any{"id": id, "error": err.Error()})
+			} else {
+				deleted++
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": deleted, "failed": failed})
+	case "organize":
+		id, err := s.organizer.Enqueue(organize.Params{IDs: body.IDs, TargetID: body.TargetID})
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "batch_id": id})
 	default:
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "不支持的批量操作: " + body.Action})
 	}

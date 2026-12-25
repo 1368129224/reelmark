@@ -22,6 +22,7 @@ import (
 
 	"github.com/1368129224/reelmark/internal/auth"
 	"github.com/1368129224/reelmark/internal/config"
+	"github.com/1368129224/reelmark/internal/organize"
 	"github.com/1368129224/reelmark/internal/scan"
 	"github.com/1368129224/reelmark/internal/store"
 )
@@ -49,6 +50,9 @@ type Server struct {
 	log          *slog.Logger
 	hub          *sseHub
 	baseDir      string
+	organizer    *organize.Engine
+	ctx          context.Context
+	cancel       context.CancelFunc
 }
 
 func New(opts Options, db *store.Store, cfg *config.Config) (*Server, error) {
@@ -67,12 +71,16 @@ func New(opts Options, db *store.Store, cfg *config.Config) (*Server, error) {
 	if err := db.SyncSources(context.Background(), cfg.Sources, baseDir); err != nil {
 		return nil, err
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{
+		ctx: ctx, cancel: cancel,
 		cfg: cfg, opts: opts, db: db, auth: au, baseDir: baseDir,
 		log: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
 		hub: newSSEHub(), mux: http.NewServeMux(), progressLast: map[int64]time.Time{},
 	}
 	s.scanner = scan.NewManager(db, s.broadcast)
+	s.organizer = organize.New(db, opts.ConfigPath, s.Config, s.broadcast)
+	s.organizer.Start(s.ctx)
 	t, err := template.New("reelmark").ParseFS(assets, "templates/*.html")
 	if err != nil {
 		return nil, err
@@ -84,6 +92,7 @@ func New(opts Options, db *store.Store, cfg *config.Config) (*Server, error) {
 
 func (s *Server) Scanner() *scan.Manager { return s.scanner }
 func (s *Server) DB() *store.Store       { return s.db }
+func (s *Server) Close()                 { s.cancel() }
 
 func (s *Server) Config() *config.Config {
 	s.mu.RLock()
@@ -163,6 +172,16 @@ func (s *Server) routes() {
 	s.mux.Handle("POST /api/media/{id}/progress", s.requireAuth(s.checkOrigin(http.HandlerFunc(s.handleProgress))))
 	s.mux.Handle("POST /api/media/{id}/duration", s.requireAuth(s.checkOrigin(http.HandlerFunc(s.handleMediaDuration))))
 	s.mux.Handle("POST /api/media/batch", s.requireAuth(s.checkOrigin(http.HandlerFunc(s.handleBatch))))
+	s.mux.Handle("DELETE /api/media/{id}", s.requireAuth(s.checkOrigin(http.HandlerFunc(s.handleDeleteMedia))))
+	s.mux.Handle("GET /api/organize/preview", s.requireAuth(http.HandlerFunc(s.handleOrganizePreview)))
+	s.mux.Handle("POST /api/organize/preview", s.requireAuth(s.checkOrigin(http.HandlerFunc(s.handleOrganizePreview))))
+	s.mux.Handle("POST /api/organize/run", s.requireAuth(s.checkOrigin(http.HandlerFunc(s.handleOrganizeRun))))
+	s.mux.Handle("GET /api/organize/batches", s.requireAuth(http.HandlerFunc(s.handleBatches)))
+	s.mux.Handle("GET /api/organize/batches/{id}", s.requireAuth(http.HandlerFunc(s.handleBatchDetail)))
+	s.mux.Handle("POST /api/organize/batches/{id}/undo", s.requireAuth(s.checkOrigin(http.HandlerFunc(s.handleBatchUndo))))
+	s.mux.Handle("GET /api/targets", s.requireAuth(http.HandlerFunc(s.handleTargets)))
+	s.mux.Handle("POST /api/targets/{id}/mkdir", s.requireAuth(s.checkOrigin(http.HandlerFunc(s.handleTargetMkdir))))
+	s.mux.Handle("GET /organize", s.authPage(http.HandlerFunc(s.handleOrganizePage)))
 
 	s.mux.Handle("GET /{$}", s.authPage(http.HandlerFunc(s.handleFilesPage)))
 	s.mux.Handle("GET /files", s.authPage(http.HandlerFunc(s.handleFilesPage)))

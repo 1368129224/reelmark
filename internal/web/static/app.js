@@ -40,7 +40,7 @@
     if (r.status === 401) { location.pathname = base + '/login'; throw new Error('未登录'); }
     let data = {};
     try { data = await r.json(); } catch { data = { error: await r.text().catch(() => '') }; }
-    if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+    if (!r.ok) { const err = new Error(data.error || ('HTTP ' + r.status)); err.data = data; err.status = r.status; throw err; }
     return data;
   }
   function fmtSize(n) { if (!n) return '0 B'; const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; } return n.toFixed(i ? 1 : 0) + ' ' + u[i]; }
@@ -275,8 +275,11 @@
     $('org-name').addEventListener('change', () => localStorage.setItem('rm.orgName', $('org-name').value));
     $('org-dice').checked = localStorage.getItem('rm.dice') === '1';
     $('org-dice').addEventListener('change', () => localStorage.setItem('rm.dice', $('org-dice').checked ? '1' : '0'));
-    document.querySelectorAll('[data-m2],[data-m4]').forEach(b => b.disabled = true);
-    document.querySelectorAll('[data-nav]').forEach(a => { a.removeAttribute('href'); a.classList.add('muted'); a.style.cursor = 'default'; });
+    document.querySelectorAll('[data-m4]').forEach(b => b.disabled = true);
+    if ($('organize-btn')) $('organize-btn').onclick = () => organizeFromWorkspace(state.current ? [state.current.id] : []);
+    if ($('delete-btn')) $('delete-btn').onclick = () => deleteFromWorkspace();
+    if ($('batch-organize')) $('batch-organize').onclick = () => organizeFromWorkspace([...state.checked]);
+    if ($('batch-delete')) $('batch-delete').onclick = () => deleteBatchFromWorkspace();
 
     // Splitter
     const splitter = $('splitter'), workspace = $('workspace');
@@ -320,5 +323,77 @@
     window.addEventListener('pagehide', () => { if (state.current && activePlayer.dataset.mediaId) navigator.sendBeacon(base + '/api/media/' + state.current.id + '/progress', new Blob([JSON.stringify({ position: activePlayer.currentTime, duration: activePlayer.duration || 0, playing: !activePlayer.paused })], { type: 'application/json' })); });
     (async () => { try { await loadSources(); await loadBrowse(); pollScan(); updatePreview(); } catch (e) { toast(e.message, true); } })();
   }
-  window.RM = { api, el, clear, toast, fmtSize, fmtTime, starsNode, state, loadSources, updatePreview };
+    function confirmModal(title, message, okText = '确认') {
+    return new Promise(resolve => {
+      const close = (v) => { wrap.remove(); resolve(v); };
+      const wrap = el('div', { class: 'modal-backdrop', onclick: (e) => { if (e.target === wrap) close(false); } }, [
+        el('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true' }, [
+          el('h2', { text: title }), el('p', { text: message }),
+          el('div', { class: 'modal-actions' }, [
+            el('button', { type: 'button', class: 'ghost', text: '取消', onclick: () => close(false) }),
+            el('button', { type: 'button', text: okText, onclick: () => close(true) }),
+          ]),
+        ]),
+      ]);
+      document.body.appendChild(wrap);
+      wrap.querySelector('button').focus();
+    });
+  }
+  async function organizeFromWorkspace(ids) {
+    if (!ids.length) { toast('请先选择文件'); return; }
+    const single = ids.length === 1;
+    const payload = { target_id: $('org-target').value, ids, subdir: $('org-subdir').value.trim(), suffix: $('org-dice').checked, confirm: false };
+    if (single) { payload.stars = state.orgStars; payload.tag = $('org-tag').value.trim(); payload.name = $('org-name').value.trim(); }
+    try {
+      let res;
+      try { res = await api('/api/organize/run', { method: 'POST', body: payload }); }
+      catch (e) {
+        if (!e.data || !e.data.need_confirm) throw e;
+        const ok = await confirmModal('确认整理', '整理 ' + (e.data.count || ids.length) + ' 个文件到目标「' + ($('org-target').selectedOptions[0] ? $('org-target').selectedOptions[0].textContent : '') + '」。', '开始整理');
+        if (!ok) return;
+        payload.confirm = true; res = await api('/api/organize/run', { method: 'POST', body: payload });
+      }
+      toast('整理已开始 #' + res.batch_id);
+      const idx = state.items.findIndex(i => i.id === ids[0]);
+      while (true) {
+        await new Promise(r => setTimeout(r, 600));
+        const b = await api('/api/organize/batches/' + res.batch_id);
+        if (b.batch.status !== 'running') { toast('整理完成：' + b.batch.ok_count + ' 成功，' + b.batch.fail_count + ' 失败'); break; }
+      }
+      state.checked.clear(); await loadBrowse();
+      if (single && state.items.length) { const next = state.items.find(i => i.id !== ids[0]) || state.items[idx] || state.items[0]; if (next && !next.organized) selectMedia(next, true); }
+    } catch (e) { toast(e.message, true); }
+  }
+  async function deleteFromWorkspace() {
+    if (!state.current) { toast('请先选择文件'); return; }
+    const item = state.current;
+    try {
+      try { await api('/api/media/' + item.id, { method: 'DELETE' }); }
+      catch (e) {
+        if (!e.data || !e.data.need_confirm) throw e;
+        const ok = await confirmModal('确认彻底删除', '将永久删除文件「' + item.name + '」（' + fmtSize(item.size) + '），删除后不可恢复。', '彻底删除');
+        if (!ok) return;
+        await api('/api/media/' + item.id + '?confirm=1', { method: 'DELETE' });
+      }
+      toast('已删除 ' + item.name);
+      activePlayer.pause(); activePlayer.removeAttribute('src'); activePlayer.hidden = true; activePlayer.dataset.mediaId = '';
+      $('empty-stage').hidden = false; state.current = null; state.checked.delete(item.id);
+      await loadBrowse(); if (state.items.length) selectMedia(state.items[0], false);
+    } catch (e) { toast(e.message, true); }
+  }
+  async function deleteBatchFromWorkspace() {
+    const ids = [...state.checked]; if (!ids.length) return;
+    try {
+      const body = { ids, action: 'delete', confirm: false };
+      try { await api('/api/media/batch', { method: 'POST', body }); }
+      catch (e) {
+        if (!e.data || !e.data.need_confirm) throw e;
+        const ok = await confirmModal('确认批量彻底删除', '将永久删除 ' + (e.data.count || ids.length) + ' 个文件（' + fmtSize(e.data.total_size || 0) + '），删除后不可恢复。', '全部删除');
+        if (!ok) return;
+        body.confirm = true; await api('/api/media/batch', { method: 'POST', body });
+      }
+      toast('已删除所选文件'); state.checked.clear(); await loadBrowse();
+    } catch (e) { toast(e.message, true); }
+  }
+  window.RM = { api, el, clear, toast, fmtSize, fmtTime, starsNode, state, loadSources, updatePreview, confirmModal };
 })();

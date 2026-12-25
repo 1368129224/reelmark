@@ -3,9 +3,24 @@
 
 package web
 
-import "net/http"
+import (
+	"github.com/1368129224/reelmark/internal/config"
+	"net/http"
+)
 
 func (s *Server) handleFilesPage(w http.ResponseWriter, _ *http.Request) {
 	cfg := s.Config()
 	s.render(w, http.StatusOK, "files.html", map[string]any{"Base": s.u(""), "Sources": cfg.Sources, "Theme": cfg.UI.Theme})
+}
+
+func (s *Server) handleOrganizePage(w http.ResponseWriter, _ *http.Request) {
+	cfg := s.Config()
+	s.render(w, http.StatusOK, "organize.html", map[string]any{"Base": s.u(""), "Theme": cfg.UI.Theme, "Sources": cfg.Sources, "Targets": cfg.Targets, "Template": firstTemplate(cfg.Targets)})
+}
+
+func firstTemplate(ts []config.Target) string {
+	if len(ts) > 0 && ts[0].Template != "" {
+		return ts[0].Template
+	}
+	return config.DefaultTemplate
 }

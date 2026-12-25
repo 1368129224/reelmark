@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>整理中心 · reelmark</title><link rel="stylesheet" href="{{.Base}}/static/app.css"></head>
+<body data-base="{{.Base}}" data-theme="{{.Theme}}">
+<header class="topbar"><a class="brand" href="{{.Base}}/files">reelmark</a><nav class="nav"><a href="{{.Base}}/files">工作区</a><a class="active" href="{{.Base}}/organize">整理中心</a><a href="{{.Base}}/settings">设置</a></nav><div class="top-actions"><button id="logout-btn" class="ghost small">退出</button></div></header>
+<div id="toast" class="toast" hidden></div>
+<main class="page">
+  <section class="card">
+    <div class="section-title"><h2>整理已看且已打分的视频</h2><span id="scan-status" class="muted"></span></div>
+    <div class="grid-form">
+      <label>源范围<select id="o-source"><option value="">全部源</option>{{range .Sources}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select></label>
+      <label>目录范围（留空全部）<input id="o-dir" placeholder="如 tags/走光"></label>
+      <label>最低评分<select id="o-min-stars"><option value="1">≥ 1 星</option><option value="2">≥ 2 星</option><option value="3">≥ 3 星</option><option value="4">≥ 4 星</option><option value="5">= 5 星</option></select></label>
+      <label class="check-label"><input id="o-only-watched" type="checkbox" checked> 仅已观看</label>
+      <label>目标目录<select id="o-target">{{range .Targets}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select></label>
+      <label>方式<select id="o-mode"><option value="move">移动（源文件移走）</option><option value="copy">复制（源文件保留）</option></select></label>
+      <label>冲突策略<select id="o-conflict"><option value="rename">重命名 (n)</option><option value="suffix">随机后缀</option><option value="skip">跳过</option><option value="overwrite">覆盖（谨慎）</option></select></label>
+      <label>文件名模板<input id="o-template" value="{{.Template}}" spellcheck="false"></label>
+      <label>子目录模板（可选）<input id="o-subdir-template" placeholder="如 {{.Stars}}星/{{.Tag}}" spellcheck="false"></label>
+    </div>
+    <div class="toolbar" style="margin-top:1rem"><button id="o-preview" class="ghost" type="button">预览计划</button><button id="o-run" type="button">开始整理</button><label class="muted"><input id="o-all-plan" type="checkbox" checked> 选择全部预览项</label><span id="o-summary" class="muted"></span></div>
+    <div id="o-plan-box" class="table-wrap"></div>
+  </section>
+  <section class="card">
+    <div class="section-title"><h2>整理历史</h2><button id="o-refresh-history" class="ghost small">刷新</button></div>
+    <div id="o-history"></div>
+  </section>
+</main>
+<script src="{{.Base}}/static/app.js" defer></script><script src="{{.Base}}/static/organize.js" defer></script>
+</body>
+</html>

@@ -106,6 +106,7 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	defer srv.Close()
 	srv.StartBackground(ctx)
 	httpSrv := &http.Server{
 		Addr: cfg.Server.Listen, Handler: srv.Handler(),

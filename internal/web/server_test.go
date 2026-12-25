@@ -58,6 +58,7 @@ func newTestServer(t *testing.T, src string) *testEnv {
 	}
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
+	t.Cleanup(srv.Close)
 	jar, _ := cookiejar.New(nil)
 	client := ts.Client()
 	client.Jar = jar
