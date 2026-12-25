@@ -81,6 +81,15 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
       await page.fill('#org-name', '服务端名称');
       assert(await page.evaluate(() => document.querySelectorAll('#player-stars').length === 0 && document.querySelectorAll('.organize-strip .stars').length === 1 && document.querySelectorAll('.player-tools .stars').length === 0), 'duplicate star widgets in workspace');
       await page.locator('#org-stars .star-btn').nth(3).click();
+      // Enter in tag input saves immediately without manual button click.
+      await page.fill('#org-tag', '回车分类');
+      await page.locator('#org-tag').press('Enter');
+      await page.waitForFunction(async () => { const b = await (await fetch('/api/browse?source=main')).json(); return b.items.find(i => i.name.includes('原片A')).org_tag === '回车分类'; }, null, { timeout: 3000 });
+      // Save button persists both tag and name immediately.
+      await page.fill('#org-tag', '服务端分类');
+      await page.fill('#org-name', '服务端名称');
+      await page.click('#org-meta-save');
+      await page.waitForFunction(() => document.getElementById('org-meta-save').textContent.includes('已保存'));
       await page.click('#watched-toggle');
       await page.waitForTimeout(700);
       let srv;

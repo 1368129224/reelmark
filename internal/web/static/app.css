@@ -79,3 +79,8 @@
 .m-tools-btns{display:flex;justify-content:flex-end;gap:.5rem}
 .m-links{display:grid;grid-template-columns:repeat(3,1fr);gap:.4rem}
 .m-link-btn{display:block;text-align:center;padding:.55rem .3rem;border:1px solid var(--border);border-radius:8px;font-size:.84rem;background:var(--panel2)}
+/* Explicit save of category/name */
+.m-name-field{display:grid;gap:.2rem}
+.m-name-row{display:flex;align-items:center;gap:.35rem}
+.m-name-row input{flex:1;min-width:0}
+.m-name-row button{white-space:nowrap;flex:0 0 auto}

@@ -207,8 +207,18 @@
   }
   function flushOrgMeta(item) {
     clearTimeout(orgMetaTimer);
-    api('/api/media/' + item.id + '/org-meta', { method: 'POST', body: { tag: $('m-tag').value.trim() || defaultTag(item.rel_path), name: $('m-name-input').value.trim() || deriveTitle(item.name), suffix: false } })
-      .then((r) => { item.org_tag = r.org_tag; item.title = r.title; }).catch(() => {});
+    return api('/api/media/' + item.id + '/org-meta', { method: 'POST', body: { tag: $('m-tag').value.trim() || defaultTag(item.rel_path), name: $('m-name-input').value.trim() || deriveTitle(item.name), suffix: false } })
+      .then((r) => { item.org_tag = r.org_tag; item.title = r.title; return r; })
+      .catch((e) => { toast(e.message, true); return null; });
+  }
+  function saveOrgMetaNow() {
+    if (!current) { toast('请先选择视频'); return; }
+    const btn = $('m-org-meta-save');
+    flushOrgMeta(current).then((r) => {
+      if (!r) return;
+      toast('已保存分类和名字');
+      if (btn) { btn.textContent = '已保存 ✓'; setTimeout(() => { btn.textContent = '保存'; }, 1500); }
+    });
   }
   function scheduleOrgMeta() {
     updatePreview();
@@ -218,6 +228,10 @@
   }
   $('m-tag').addEventListener('input', scheduleOrgMeta);
   $('m-name-input').addEventListener('input', scheduleOrgMeta);
+  for (const id of ['m-tag', 'm-name-input']) {
+    $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); saveOrgMetaNow(); e.target.blur(); } });
+  }
+  $('m-org-meta-save').onclick = saveOrgMetaNow;
 
   $('m-newdir').onclick = () => {
     if (!$('m-target').value) { toast('请先选择目标目录'); return; }

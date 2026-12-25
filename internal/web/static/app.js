@@ -284,8 +284,20 @@
   }
   function flushOrgMeta(item) {
     clearTimeout(state.orgMetaTimer);
-    if (!item) return;
-    api('/api/media/' + item.id + '/org-meta', { method: 'POST', body: orgMetaBody(item) }).catch(e => toast(e.message, true));
+    if (!item) return Promise.resolve(null);
+    return api('/api/media/' + item.id + '/org-meta', { method: 'POST', body: orgMetaBody(item) })
+      .then((res) => { item.org_tag = res.org_tag; item.title = res.title; return res; })
+      .catch((e) => { toast(e.message, true); return null; });
+  }
+  function saveOrgMetaNow(btn) {
+    const item = state.current;
+    if (!item) { toast('请先选择文件'); return; }
+    updatePreview();
+    flushOrgMeta(item).then((res) => {
+      if (!res) return;
+      toast('已保存分类和名字');
+      if (btn) { const orig = '保存'; btn.textContent = '已保存 ✓'; setTimeout(() => { btn.textContent = orig; }, 1500); }
+    });
   }
   function saveOrgMeta() {
     const item = state.current;
@@ -323,6 +335,12 @@
     $('next-btn').onclick = () => moveRelative(1);
     $('org-tag').addEventListener('input', () => { updatePreview(); saveOrgMeta(); });
     $('org-name').addEventListener('input', () => { updatePreview(); saveOrgMeta(); });
+    for (const id of ['org-tag', 'org-name']) {
+      $(id).addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); saveOrgMetaNow($('org-meta-save')); e.target.blur(); }
+      });
+    }
+    if ($('org-meta-save')) $('org-meta-save').onclick = () => saveOrgMetaNow($('org-meta-save'));
     $('org-dice').addEventListener('input', () => { updatePreview(); saveOrgMeta(); });
     if ($('org-target')) $('org-target').onchange = () => { localStorage.setItem('rm.target', $('org-target').value); restoreWorkspaceTargetSubdir(); };
     if ($('org-subdir')) $('org-subdir').addEventListener('input', () => saveWorkspaceTarget($('org-subdir').value));
