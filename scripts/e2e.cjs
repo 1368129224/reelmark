@@ -32,7 +32,7 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
   for (const d of [src, target, data, cfgDir]) fs.mkdirSync(d, { recursive: true });
   fs.mkdirSync(path.join(src, '精选目录'), { recursive: true });
   // Two tiny VP9 webm files play natively in Chromium without H264 licensing.
-  for (const [rel, color] of [['-1_2_10_原片A.webm', 'red'], ['精选目录/原片B.webm', 'blue']]) {
+  for (const [rel, color] of [['-1_2_10_原片A.webm', 'red'], ['精选目录/原片B.webm', 'blue'], ['原片C.webm', 'green']]) {
     execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', `color=c=${color}:s=320x180:d=2`, '-c:v', 'libvpx-vp9', '-b:v', '200k', path.join(src, rel)]);
   }
   const port = await freePort();
@@ -114,6 +114,25 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
       let shown = await page.evaluate(() => [document.getElementById('org-tag').value, document.getElementById('org-name').value, document.getElementById('name-preview').textContent]);
       assert(shown[0] === '服务端分类' && shown[1] === '服务端名称' && shown[2].includes('4星-服务端分类-服务端名称'), 'org meta not restored after reload: ' + JSON.stringify(shown));
       await page.fill('#org-subdir', ''); // clear test subdir for root organise assertion below
+      // Same-directory inheritance of tag/name to next video (unsaved inputs inherited + flushed on switch).
+      await page.click('.file-row[data-id]:has-text("原片A")');
+      await page.waitForSelector('#video-player:not([hidden])');
+      await page.fill('#org-tag', '继承分类');
+      await page.fill('#org-name', '继承名字');
+      await page.click('#next-btn');
+      await page.waitForFunction(() => document.getElementById('org-name').value === '继承名字');
+      const inheritState = await page.evaluate(() => [document.getElementById('org-tag').value, document.getElementById('org-name').value, document.getElementById('name-preview').textContent, RM.state.current.name]);
+      assert(inheritState[0] === '继承分类' && inheritState[1] === '继承名字' && inheritState[2].includes('继承分类-继承名字') && inheritState[3].includes('原片C'), 'next video in same dir should inherit tag and name: ' + JSON.stringify(inheritState));
+      await page.waitForFunction(async () => { const b = await (await fetch('/api/browse?source=main')).json(); return b.items.find(i => i.name.includes('原片A')).org_tag === '继承分类'; }, null, { timeout: 4000 });
+      // Different directory must NOT inherit tag/name.
+      await page.click('.file-row.dir-row:has-text("精选目录")');
+      await page.waitForSelector('.file-row[data-id]');
+      await page.click('.file-row[data-id]:has-text("原片B")');
+      await page.waitForTimeout(300);
+      const subDirMeta = await page.evaluate(() => [document.getElementById('org-tag').value, document.getElementById('org-name').value]);
+      assert(subDirMeta[0] === '精选目录' && subDirMeta[1] !== '继承名字', 'different directory should not inherit: ' + JSON.stringify(subDirMeta));
+      await page.click('#breadcrumb button');
+
       // Open root file A.
       await page.click('.file-row[data-id]:has-text("原片A")');
       await page.waitForSelector('#video-player:not([hidden])');

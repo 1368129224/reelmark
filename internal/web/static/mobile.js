@@ -34,7 +34,7 @@
       clear(targetSel);
       for (const t of targets) targetSel.appendChild(el('option', { value: t.id, text: t.name }));
       const savedT = localStorage.getItem('rm.m.target');
-      targetSel.value = savedT && targets.some((t) => t.id === savedT) ? savedT : (targets[0] ? targets[0].id : '');
+      if (savedT && targets.some((t) => t.id === savedT)) targetSel.value = savedT; else targetSel.value = targets.length ? targets[0].id : '';
     }
     updateTargetRoot(); restoreSubdir(); renderStars(); updatePreview(); loadList();
   }
@@ -42,11 +42,13 @@
   // Source, search, filter chips
   $('m-source').onchange = () => { source = $('m-source').value; dir = ''; localStorage.setItem('rm.m.source', source); loadList(); };
   $('m-search').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { query = $('m-search').value.trim(); loadList(); }, 200); });
-  document.querySelectorAll('.m-chip').forEach((chip) => chip.addEventListener('click', () => {
-    document.querySelectorAll('.m-chip').forEach((c) => c.classList.toggle('active', c === chip));
-    filter = chip.dataset.filter || '';
-    loadList();
-  }));
+  for (const chip of document.querySelectorAll('.m-chip')) {
+    chip.addEventListener('click', () => {
+      for (const c of document.querySelectorAll('.m-chip')) c.classList.toggle('active', c === chip);
+      filter = chip.dataset.filter || '';
+      loadList();
+    });
+  }
 
   function saveSubdir() {
     const id = $('m-target').value, v = $('m-subdir').value;
@@ -70,7 +72,7 @@
   async function loadList() {
     const seq = ++listSeq;
     const params = new URLSearchParams({ source, path: dir, q: query, filter, page_size: '500' });
-    const data = await api('/api/browse?' + params.toString());
+    const data = await api(`/api/browse?${params.toString()}`);
     if (seq !== listSeq) return;
     items = (data.items || []).filter((it) => it.status !== 'missing');
     dirs = data.dirs || [];
@@ -83,7 +85,7 @@
     box.appendChild(el('button', { class: 'crumb-btn', text: '根目录', onclick: () => goDir('') }));
     let acc = '';
     for (const part of dir ? dir.split('/') : []) {
-      acc = acc ? acc + '/' + part : part;
+      acc = acc ? `${acc}/${part}` : part;
       const full = acc;
       box.appendChild(el('span', { class: 'muted', text: '/' }));
       box.appendChild(el('button', { class: 'crumb-btn', text: part, onclick: () => goDir(full) }));
@@ -95,21 +97,23 @@
     const box = clear($('m-list'));
     for (const d of dirs) {
       box.appendChild(el('button', { type: 'button', class: 'm-dir-row', onclick: () => goDir(d) }, [
-        el('span', { text: '📁 ' + d.split('/').pop() }), el('span', { class: 'muted', text: '›' }),
+        el('span', { text: `📁 ${d.split('/').pop()}` }), el('span', { class: 'muted', text: '›' }),
       ]));
     }
     for (const it of items) {
+      let badgeCls = 'm-badge', badgeText = '未看';
+      if (it.watched) { badgeCls += ' ok'; badgeText = '已看'; } else if (it.position > 0) { badgeCls += ' warn'; badgeText = '在看'; }
       const meta = el('div', { class: 'm-item-meta' }, [
-        el('span', { class: 'm-badge' + (it.watched ? ' ok' : (it.position > 0 ? ' warn' : '')), text: it.watched ? '已看' : (it.position > 0 ? '在看' : '未看') }),
+        el('span', { class: badgeCls, text: badgeText }),
         el('span', { text: fmtSize(it.size) }),
       ]);
       if (it.duration) meta.appendChild(el('span', { text: fmtTime(it.duration) }));
       const sub = el('div', { class: 'm-item-sub' }, [
         meta,
-        it.rating ? el('span', { class: 'm-stars-label', text: '★' + it.rating }) : el('span', { class: 'muted', text: '未评分' }),
+        it.rating ? el('span', { class: 'm-stars-label', text: `★${it.rating}` }) : el('span', { class: 'muted', text: '未评分' }),
       ]);
       box.appendChild(el('button', {
-        type: 'button', class: 'm-item' + (current && current.id === it.id ? ' active' : ''), onclick: () => select(it),
+        type: 'button', class: `m-item${current && current.id === it.id ? ' active' : ''}`, onclick: () => select(it),
       }, [
         el('div', { class: 'm-item-main' }, [el('div', { class: 'm-item-title', text: it.name }), sub]),
         el('span', { class: 'm-chev muted', text: '›' }),
@@ -119,32 +123,44 @@
   }
 
   // Player sheet
+  function relDirOf(rel) { const s = rel || '', i = s.lastIndexOf('/'); return i >= 0 ? s.slice(0, i) : ''; }
+
   function select(it) {
     if (it.kind !== 'video' && it.kind !== 'audio') { toast('此格式不能内嵌播放'); return; }
+    const prev = current;
+    const prevTagVal = $('m-tag').value.trim(), prevNameVal = $('m-name-input').value.trim();
+    const pendingEdit = !!orgMetaTimer;
     clearTimeout(orgMetaTimer);
+    if (prev && pendingEdit && prev.id !== it.id) flushOrgMeta(prev);
+    const inheritMeta = !!(prev && prev.id !== it.id && prev.source_id === it.source_id && relDirOf(prev.rel_path) === relDirOf(it.rel_path) && !it.org_tag);
     current = it;
     const nextPlayer = it.kind === 'audio' ? $('m-audio') : $('m-video');
     if (active && active !== nextPlayer) { active.pause(); active.removeAttribute('src'); active.load(); active.hidden = true; }
     active = nextPlayer;
     active.hidden = false; $('m-play-error').hidden = true;
-    active.src = base + '/api/media/' + it.id + '/stream';
+    active.src = `${base}/api/media/${it.id}/stream`;
     active.load();
     active.ontimeupdate = () => { const now = Date.now(); if (now - (it._last || 0) > 5000) { it._last = now; sendProg(false, true).catch(() => {}); } };
     active.onplaying = () => sendProg(false, true).catch(() => {});
     active.onpause = () => sendProg(false, false).catch(() => {});
     active.onended = () => sendProg(true, false).catch(() => {});
     active.onloadedmetadata = () => {
-      api('/api/media/' + it.id + '/duration', { method: 'POST', body: { duration: active.duration || 0, width: active.videoWidth || 0, height: active.videoHeight || 0 } }).catch(() => {});
+      api(`/api/media/${it.id}/duration`, { method: 'POST', body: { duration: active.duration || 0, width: active.videoWidth || 0, height: active.videoHeight || 0 } }).catch(() => {});
       if (it.position > 0 && it.position < active.duration - 5) active.currentTime = it.position;
     };
-    active.onerror = () => { $('m-play-error').hidden = false; $('m-download').href = base + '/api/media/' + it.id + '/stream?download=1'; };
+    active.onerror = () => { $('m-play-error').hidden = false; $('m-download').href = `${base}/api/media/${it.id}/stream?download=1`; };
     active.play().catch(() => {});
 
     $('m-now-title').textContent = it.name;
     $('m-seen').disabled = false; $('m-delete').disabled = false; $('m-organize').disabled = false;
-    $('m-tag').value = it.org_tag || defaultTag(it.rel_path);
-    $('m-name-input').value = it.title && it.title !== '未命名' ? it.title : deriveTitle(it.name);
-    $('m-download').href = base + '/api/media/' + it.id + '/stream?download=1';
+    if (inheritMeta) {
+      $('m-tag').value = prevTagVal || defaultTag(it.rel_path);
+      $('m-name-input').value = prevNameVal || deriveTitle(it.name);
+    } else {
+      $('m-tag').value = it.org_tag || defaultTag(it.rel_path);
+      $('m-name-input').value = it.title && it.title !== '未命名' ? it.title : deriveTitle(it.name);
+    }
+    $('m-download').href = `${base}/api/media/${it.id}/stream?download=1`;
     updateSeenBtn(); renderStars(); updatePreview(); renderList();
     $('m-player-modal').hidden = false;
   }
@@ -173,7 +189,7 @@
 
   async function sendProg(ended, playing) {
     if (!current || !active) return;
-    const r = await api('/api/media/' + current.id + '/progress', { method: 'POST', body: { position: active.currentTime || 0, duration: active.duration || 0, ended: !!ended, playing: !!playing } });
+    const r = await api(`/api/media/${current.id}/progress`, { method: 'POST', body: { position: active.currentTime || 0, duration: active.duration || 0, ended: !!ended, playing: !!playing } });
     current.watched = r.watched; current.position = r.position;
     updateSeenBtn(); renderList();
   }
@@ -184,7 +200,7 @@
     $('m-stars').replaceChildren(...starsNode(rating, async (s) => {
       if (!current) return;
       const old = current.rating; current.rating = s; renderStars(); updatePreview();
-      try { await api('/api/media/' + current.id + '/rating', { method: 'POST', body: { stars: s } }); renderList(); }
+      try { await api(`/api/media/${current.id}/rating`, { method: 'POST', body: { stars: s } }); renderList(); }
       catch (e) { current.rating = old; renderStars(); updatePreview(); toast(e.message, true); }
     }).childNodes);
   }
@@ -194,7 +210,7 @@
     flushOrgMeta(current);
     const next = !current.watched, old = current.watched;
     current.watched = next; if (!next) current.position = 0; updateSeenBtn(); renderList();
-    try { await api('/api/media/' + current.id + '/watched', { method: 'POST', body: { watched: next } }); }
+    try { await api(`/api/media/${current.id}/watched`, { method: 'POST', body: { watched: next } }); }
     catch (e) { current.watched = old; updateSeenBtn(); renderList(); toast(e.message, true); }
   };
 
@@ -207,7 +223,7 @@
   }
   function flushOrgMeta(item) {
     clearTimeout(orgMetaTimer);
-    return api('/api/media/' + item.id + '/org-meta', { method: 'POST', body: { tag: $('m-tag').value.trim() || defaultTag(item.rel_path), name: $('m-name-input').value.trim() || deriveTitle(item.name), suffix: false } })
+    return api(`/api/media/${item.id}/org-meta`, { method: 'POST', body: { tag: $('m-tag').value.trim() || defaultTag(item.rel_path), name: $('m-name-input').value.trim() || deriveTitle(item.name), suffix: false } })
       .then((r) => { item.org_tag = r.org_tag; item.title = r.title; return r; })
       .catch((e) => { toast(e.message, true); return null; });
   }
@@ -253,7 +269,7 @@
   async function pollBatch(id) {
     for (let i = 0; i < 120; i++) {
       await new Promise((res) => setTimeout(res, 800));
-      const d = await api('/api/organize/batches/' + id);
+      const d = await api(`/api/organize/batches/${id}`);
       if (d.batch.status !== 'running') return d.batch;
       $('m-org-status').textContent = `整理中… 成功 ${d.batch.ok_count} / 失败 ${d.batch.fail_count}`;
     }
@@ -276,7 +292,9 @@
       if (!r) return;
       $('m-organize').disabled = true;
       const b = await pollBatch(r.batch_id);
-      toast(b && b.ok_count ? '整理完成' : '整理结束：' + (b ? b.fail_count + ' 个失败' : ''));
+      let msg = '整理失败';
+      if (b && b.ok_count) msg = '整理完成'; else if (b) msg = `整理结束：${b.fail_count} 个失败`;
+      toast(msg);
       closePlayer();
     } catch (e) { toast(e.message, true); } finally { if (current) $('m-organize').disabled = false; }
   };
@@ -284,11 +302,11 @@
   $('m-delete').onclick = async () => {
     if (!current) return;
     try {
-      try { await api('/api/media/' + current.id, { method: 'DELETE' }); }
+      try { await api(`/api/media/${current.id}`, { method: 'DELETE' }); }
       catch (e) {
         if (!e.data || !e.data.need_confirm) throw e;
         if (!await RM.confirmModal('确认彻底删除', `永久删除「${current.name}」？此操作不可恢复。`, '删除')) return;
-        await api('/api/media/' + current.id + '?confirm=1', { method: 'DELETE' });
+        await api(`/api/media/${current.id}?confirm=1`, { method: 'DELETE' });
       }
       toast('已删除'); closePlayer();
     } catch (e) { toast(e.message, true); }
@@ -298,7 +316,7 @@
   $('m-open-tools').onclick = () => { $('m-tools-modal').hidden = false; updateTargetRoot(); };
   $('m-close-tools').onclick = () => { $('m-tools-modal').hidden = true; };
   $('m-tools-modal').addEventListener('pointerdown', (e) => { if (e.target === $('m-tools-modal')) $('m-tools-modal').hidden = true; });
-  $('m-logout').onclick = async () => { try { await api('/api/auth/logout', { method: 'POST' }); } catch {} location.pathname = base + '/login'; };
+  $('m-logout').onclick = async () => { try { await api('/api/auth/logout', { method: 'POST' }); } catch {} location.pathname = `${base}/login`; };
 
   $('m-organize-watched').onclick = async () => {
     if (!$('m-target').value) { toast('请先选择目标目录'); return; }
@@ -354,12 +372,12 @@
     async function load() {
       try {
         const d = await RMu.api('/api/dirs/browse', { method: 'POST', body: { root: rootPath, sub } });
-        rootPath = d.root; crumb.textContent = '当前：' + (d.host_path || d.abs_path);
+        rootPath = d.root; crumb.textContent = `当前：${d.host_path || d.abs_path}`;
         clear(list);
         if (d.parent || sub) list.appendChild(el('button', { type: 'button', class: 'dir-name-btn', text: '↰ 上一级', onclick: () => { sub = d.parent; load(); } }));
         for (const dirItem of d.dirs || []) {
           const row = el('div', { class: 'dir-item' }, [
-            el('button', { type: 'button', class: 'dir-name-btn', text: '📁 ' + dirItem.name, onclick: () => { sub = dirItem.path; load(); } }),
+            el('button', { type: 'button', class: 'dir-name-btn', text: `📁 ${dirItem.name}`, onclick: () => { sub = dirItem.path; load(); } }),
             el('button', { type: 'button', class: 'small', text: '选择', onclick: () => { close(); onChoose(dirItem.abs_path); } }),
           ]);
           list.appendChild(row);

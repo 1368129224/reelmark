@@ -211,14 +211,24 @@
   }
 
   let activePlayer = $('video-player');
+  function relDirOf(rel) { const s = rel || '', i = s.lastIndexOf('/'); return i >= 0 ? s.slice(0, i) : ''; }
+
   function selectMedia(item, autoplay = true) {
     if (!item || item.kind !== 'video' && item.kind !== 'audio') { toast('该文件类型不能内嵌播放'); return; }
     if (item.status === 'missing') { toast('源文件缺失，请重新扫描或检查挂载', true); return; }
+    // Capture previous values before switching; flush any pending debounced edit for the old file.
+    const prevItem = state.current;
+    const prevTagVal = $('org-tag') ? $('org-tag').value.trim() : '', prevNameVal = $('org-name') ? $('org-name').value.trim() : '';
+    const pendingEdit = !!state.orgMetaTimer;
+    clearTimeout(state.orgMetaTimer);
+    if (prevItem && pendingEdit) flushOrgMeta(prevItem);
+    // Same directory: inherit previous video's tag & name unless this file has saved server meta.
+    const inheritMeta = !!(prevItem && prevItem.id !== item.id && prevItem.source_id === item.source_id
+      && relDirOf(prevItem.rel_path) === relDirOf(item.rel_path) && !item.org_tag);
     const prev = activePlayer;
     activePlayer = item.kind === 'audio' ? $('audio-player') : $('video-player');
     if (prev !== activePlayer) { prev.pause(); prev.removeAttribute('src'); prev.load(); prev.hidden = true; prev.dataset.mediaId = ''; }
     $('video-player').dataset.mediaId = ''; $('audio-player').dataset.mediaId = '';
-    clearTimeout(state.orgMetaTimer);
     state.current = item; state.lastProgressSent = 0;
     $('empty-stage').hidden = true; $('decode-error').hidden = true;
     activePlayer.hidden = false; activePlayer.dataset.mediaId = String(item.id);
@@ -240,13 +250,14 @@
     $('stage-download').href = base + '/api/media/' + item.id + '/stream?download=1';
     $('download-link').href = base + '/api/media/' + item.id + '/stream?download=1';
     $('watched-toggle').disabled = false;
-    state.orgStars = item.org_stars > 0 && item.org_stars <= 5 ? item.org_stars : (state.orgStars || 4);
-    // Server values take precedence; a fresh file uses derived defaults once.
-    const serverTag = item.org_tag || '';
-    const serverName = item.title || '';
-    if (serverTag) $('org-tag').value = serverTag;
-    else $('org-tag').value = defaultTag(item.rel_path);
-    $('org-name').value = serverName && serverName !== '未命名' ? serverName : deriveTitle(item.name);
+    if (inheritMeta) {
+      $('org-tag').value = prevTagVal || defaultTag(item.rel_path);
+      $('org-name').value = prevNameVal || deriveTitle(item.name);
+    } else {
+      const serverTag = item.org_tag || '', serverName = item.title || '';
+      $('org-tag').value = serverTag || defaultTag(item.rel_path);
+      $('org-name').value = serverName && serverName !== '未命名' ? serverName : deriveTitle(item.name);
+    }
     updatePlayerButtons(); updatePlayerRating(); renderList();
   }
   async function sendProgress(item, player, playing, force = false) {
