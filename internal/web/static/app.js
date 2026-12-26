@@ -165,7 +165,7 @@
     }
     if (!state.items.length && !state.dirs.length) box.appendChild(el('div', { class: 'empty-stage', text: state.source ? '目录为空' : '尚未配置源路径，请到「设置」添加' }));
     for (const item of state.items) {
-      const cb = el('input', { type: 'checkbox', checked: state.checked.has(item.id), onclick: (e) => { e.stopPropagation(); if (cb.checked) state.checked.add(item.id); else state.checked.delete(item.id); updateBatchBar(); } });
+      const cb = el('input', { type: 'checkbox', 'aria-label': '选择 ' + item.name, checked: state.checked.has(item.id), onclick: (e) => { e.stopPropagation(); if (cb.checked) state.checked.add(item.id); else state.checked.delete(item.id); updateBatchBar(); } });
       const sub = el('div', { class: 'file-sub' }, [
         el('span', { text: fmtSize(item.size) }),
       ]);
@@ -175,11 +175,11 @@
       if (item.organized) sub.appendChild(el('span', { class: 'tag', text: '已整理' }));
       if (item.status === 'missing') sub.appendChild(el('span', { class: 'tag warn', text: '缺失' }));
       tag.onclick = (e) => { e.stopPropagation(); toggleWatched(item); };
-      const row = el('div', { class: 'file-row' + (state.current && state.current.id === item.id ? ' active' : ''), role: 'listitem', 'data-id': item.id, onclick: () => selectMedia(item, true) }, [
-        cb,
-        el('div', { class: 'file-main' }, [el('div', { class: 'file-title', text: item.name, title: item.rel_path }), sub]),
-        el('div', { class: 'row-actions' }, [starsNode(item.rating, (s) => rateItem(item, s))]),
-      ]);
+      const kids = [];
+      if (state.selectMode) kids.push(cb);
+      kids.push(el('div', { class: 'file-main' }, [el('div', { class: 'file-title', text: item.name, title: item.rel_path }), sub]));
+      kids.push(el('div', { class: 'row-actions' }, [starsNode(item.rating, (s) => rateItem(item, s))]));
+      const row = el('div', { class: 'file-row file-item' + (state.current && state.current.id === item.id ? ' active' : ''), role: 'listitem', 'data-id': item.id, onclick: () => selectMedia(item, true) }, kids);
       box.appendChild(row);
     }
     $('prev-page').disabled = state.page <= 1;
@@ -192,8 +192,28 @@
     if (item.position > 0) return el('button', { type: 'button', class: 'tag warn', text: '在看' });
     return el('button', { type: 'button', class: 'tag', text: '未看' });
   }
-  function updateCheckAll() { const c = $('check-all'); if (c) c.checked = state.items.length > 0 && state.items.every(i => state.checked.has(i.id)); }
-  function updateBatchBar() { const b = $('batch-bar'); if (b) { b.hidden = state.checked.size === 0; $('batch-count').textContent = '已选 ' + state.checked.size; } }
+  function updateCheckAll() {
+    const c = $('check-all'); if (!c) return;
+    const n = state.items.filter(i => state.checked.has(i.id)).length;
+    c.checked = state.items.length > 0 && n === state.items.length;
+    c.indeterminate = n > 0 && n < state.items.length;
+  }
+  function updateBatchBar() {
+    const b = $('batch-bar');
+    if (!b) return;
+    b.hidden = !state.selectMode;
+    if ($('batch-count')) $('batch-count').textContent = '已选 ' + state.checked.size + ' 个';
+    for (const btn of b.querySelectorAll('[data-batch], #batch-organize, #batch-delete, #batch-stars')) btn.disabled = state.checked.size === 0;
+    updateCheckAll();
+  }
+  function setSelectMode(on) {
+    state.selectMode = !!on;
+    if (!state.selectMode) state.checked.clear();
+    const ws = $('workspace'); if (ws) ws.classList.toggle('select-mode', state.selectMode);
+    const btn = $('select-mode-btn');
+    if (btn) { btn.textContent = state.selectMode ? '退出多选' : '多选'; btn.classList.toggle('active', state.selectMode); btn.setAttribute('aria-pressed', String(state.selectMode)); }
+    renderList(); updateBatchBar();
+  }
 
   async function rateItem(item, stars) {
     const old = item.rating; item.rating = stars; renderList(); if (state.current && state.current.id === item.id) updatePlayerRating();
@@ -332,10 +352,17 @@
     const item = state.current;
     if (!item) { toast('请先选择文件'); return; }
     updatePreview();
-    flushOrgMeta(item).then((res) => {
+    const wasWatched = item.watched;
+    flushOrgMeta(item).then(async (res) => {
       if (!res) return;
-      toast('已保存分类和名字');
-      if (btn) { const orig = '保存'; btn.textContent = '已保存 ✓'; setTimeout(() => { btn.textContent = orig; }, 1500); }
+      if (!item.watched) {
+        try {
+          await api('/api/media/' + item.id + '/watched', { method: 'POST', body: { watched: true } });
+          item.watched = true; updatePlayerButtons(); renderList();
+        } catch (e) { toast('已保存分类和名字，但自动标已看失败：' + e.message, true); return; }
+      }
+      toast(wasWatched ? '已保存分类和名字（已看 ✓）' : '已保存分类和名字，并自动标记为已看');
+      if (btn) { btn.textContent = '已保存 ✓'; setTimeout(() => { btn.textContent = '保存'; }, 1500); }
     });
   }
   function saveOrgMeta() {
@@ -352,7 +379,9 @@
     $('filter-select').onchange = () => { state.filter = $('filter-select').value; loadBrowse(true).catch(() => {}); };
     $('sort-select').value = state.sort + ':' + state.order;
     $('sort-select').onchange = () => { const p = $('sort-select').value.split(':'); state.sort = p[0]; state.order = p[1]; savePrefs(); loadBrowse(true).catch(() => {}); };
-    $('check-all').onchange = () => { for (const i of state.items) { if ($('check-all').checked) state.checked.add(i.id); else state.checked.delete(i.id); } renderList(); updateBatchBar(); };
+    if ($('select-mode-btn')) $('select-mode-btn').onclick = () => setSelectMode(!state.selectMode);
+    if ($('batch-exit')) $('batch-exit').onclick = () => setSelectMode(false);
+    if ($('check-all')) $('check-all').onchange = () => { for (const i of state.items) { if ($('check-all').checked) state.checked.add(i.id); else state.checked.delete(i.id); } renderList(); updateBatchBar(); };
     $('batch-clear').onclick = () => { state.checked.clear(); renderList(); updateBatchBar(); };
     document.querySelectorAll('[data-batch]').forEach(b => b.onclick = async () => {
       try { await api('/api/media/batch', { method: 'POST', body: { ids: [...state.checked], action: 'watched', watched: b.dataset.batch === 'seen' } }); await loadSources(); await loadBrowse(); } catch (e) { toast(e.message, true); }
@@ -445,7 +474,8 @@
   if (body.classList.contains('workspace') || $('workspace')) {
     document.addEventListener('keydown', e => {
       const tag = (e.target.tagName || '').toLowerCase();
-      if (tag === 'input' || tag === 'select' || tag === 'textarea') { if (e.key === 'Escape') e.target.blur(); return; }
+      if ((tag === 'input' && e.target.type !== 'checkbox') || tag === 'select' || tag === 'textarea') { if (e.key === 'Escape') e.target.blur(); return; }
+      if (e.key === 'Escape' && state.selectMode) { e.preventDefault(); setSelectMode(false); return; }
       if (e.key === '/') { e.preventDefault(); $('search-input').focus(); }
       else if (e.key === 'ArrowDown' || e.key === 'j') { e.preventDefault(); moveRelative(1); }
       else if (e.key === 'ArrowUp' || e.key === 'k') { e.preventDefault(); moveRelative(-1); }

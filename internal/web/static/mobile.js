@@ -243,11 +243,19 @@
       .catch((e) => { toast(e.message, true); return null; });
   }
   function saveOrgMetaNow() {
-    if (!current) { toast('请先选择视频'); return; }
+    const item = current;
+    if (!item) { toast('请先选择视频'); return; }
     const btn = $('m-org-meta-save');
-    flushOrgMeta(current).then((r) => {
+    flushOrgMeta(item).then(async (r) => {
       if (!r) return;
-      toast('已保存分类和名字');
+      const wasWatched = item.watched;
+      if (!item.watched) {
+        try {
+          await api(`/api/media/${item.id}/watched`, { method: 'POST', body: { watched: true } });
+          item.watched = true; updateSeenBtn(); renderList();
+        } catch (e) { toast(`已保存分类和名字，但自动标已看失败：${e.message}`, true); return; }
+      }
+      toast(wasWatched ? '已保存分类和名字（已看 ✓）' : '已保存分类和名字，并自动标记为已看');
       if (btn) { btn.textContent = '已保存 ✓'; setTimeout(() => { btn.textContent = '保存'; }, 1500); }
     });
   }
