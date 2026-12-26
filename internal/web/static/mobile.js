@@ -147,11 +147,11 @@
     active.onloadedmetadata = () => {
       api(`/api/media/${it.id}/duration`, { method: 'POST', body: { duration: active.duration || 0, width: active.videoWidth || 0, height: active.videoHeight || 0 } }).catch(() => {});
       if (it.position > 0 && it.position < active.duration - 5) active.currentTime = it.position;
-      fitMobileVideo();
+      fitMobileVideo(); updateMobileBigPlay();
     };
     $('m-video').style.width = ''; $('m-video').style.height = '';
     active.onerror = () => { $('m-play-error').hidden = false; $('m-download').href = `${base}/api/media/${it.id}/stream?download=1`; };
-    active.play().catch(() => {});
+    updateMobileBigPlay();
 
     $('m-now-title').textContent = it.name;
     $('m-seen').disabled = false; $('m-delete').disabled = false; $('m-organize').disabled = false;
@@ -168,6 +168,12 @@
     setTimeout(fitMobileVideo, 50);
   }
 
+  function updateMobileBigPlay() {
+    const btn = $('m-big-play');
+    if (!btn) return;
+    const ready = !!current && current.kind === 'video' && active === $('m-video') && active.readyState >= 1 && active.paused && !active.ended;
+    btn.hidden = !ready;
+  }
   // Fit mobile video inside sheet width & height cap while preserving original aspect ratio.
   function fitMobileVideo() {
     const v = $('m-video');
@@ -191,6 +197,8 @@
     loadList().catch(() => {});
   }
   $('m-close-player').onclick = closePlayer;
+  $('m-big-play').onclick = () => { if (active && current) active.play().catch(() => {}); };
+  for (const ev of ['play', 'pause', 'ended']) $('m-video').addEventListener(ev, updateMobileBigPlay);
   $('m-player-modal').addEventListener('pointerdown', (e) => { if (e.target === $('m-player-modal')) closePlayer(); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('m-player-modal').hidden) closePlayer(); });
   $('m-prev').onclick = () => stepItem(-1);
@@ -199,7 +207,7 @@
     if (!items.length) return;
     const idx = current ? items.findIndex((i) => i.id === current.id) : 0;
     const next = items[(Math.max(0, idx) + delta + items.length) % items.length];
-    if (next) select(next);
+    if (next) select(next, true);
   }
 
   async function sendProg(ended, playing) {

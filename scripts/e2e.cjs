@@ -77,6 +77,13 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
       await page.selectOption('#org-target', 'lib');
       await page.click('.file-row[data-id]:has-text("原片A")');
       await page.waitForSelector('#video-player:not([hidden])');
+      // Single click previews paused (no accidental playback); double click plays.
+      await page.waitForSelector('#big-play:not([hidden])');
+      assert(await page.evaluate(() => document.getElementById('video-player').paused), 'single click must preview paused without autoplay');
+      await page.locator('.file-row[data-id]:has-text("原片A")').dblclick();
+      await page.waitForFunction(() => !document.getElementById('video-player').paused, null, { timeout: 5000 });
+      await page.waitForFunction(() => document.getElementById('big-play').hidden, null, { timeout: 5000 });
+      await page.evaluate(() => document.getElementById('video-player').pause());
       await page.fill('#org-tag', '服务端分类');
       await page.fill('#org-name', '服务端名称');
       assert(await page.evaluate(() => document.querySelectorAll('#player-stars').length === 0 && document.querySelectorAll('.organize-strip .stars').length === 1 && document.querySelectorAll('.player-tools .stars').length === 0), 'duplicate star widgets in workspace');
@@ -92,13 +99,27 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
       await page.waitForFunction(() => document.getElementById('org-meta-save').textContent.includes('已保存'));
       await page.waitForFunction(() => document.getElementById('watched-toggle').textContent.includes('已看'));
       // Multi-select anti-misclick: hidden by default, opt-in mode shows checkboxes & bar, exit restores clean list.
-      const defaultClean = await page.evaluate(() => document.querySelectorAll('.file-row input[type=checkbox]').length === 0 && document.getElementById('batch-bar').hidden);
-      assert(defaultClean, 'row checkboxes and batch bar must be hidden by default');
+      const defaultClean = await page.evaluate(() => {
+        const cbs = [...document.querySelectorAll('.file-row input[type=checkbox]')];
+        return document.getElementById('batch-bar').hidden && cbs.length > 0 && cbs.every(c => getComputedStyle(c).opacity === '0');
+      });
+      assert(defaultClean, 'checkboxes and batch bar must be hidden by default');
       await page.click('#select-mode-btn');
       await page.waitForSelector('#batch-bar:not([hidden])');
       assert(await page.evaluate(() => document.querySelectorAll('.file-row input[type=checkbox]').length > 0 && document.getElementById('batch-delete').disabled), 'select mode should show checkboxes and disable actions when 0 selected');
       await page.locator('.file-row input[type=checkbox]').first().check();
       await page.waitForFunction(() => !document.getElementById('batch-delete').disabled && document.getElementById('batch-count').textContent.includes('1'));
+      // In select mode clicking a row toggles selection instead of switching/playing.
+      const curBefore = await page.evaluate(() => RM.state.current && RM.state.current.name);
+      await page.locator('.file-row.file-item').nth(1).locator('.file-title').click();
+      await page.waitForFunction(() => document.getElementById('batch-count').textContent.includes('2'));
+      assert(await page.evaluate((n) => RM.state.current && RM.state.current.name === n, curBefore), 'row click in select mode must not change current file');
+      // Shift+click selects a contiguous range.
+      await page.click('#batch-clear');
+      await page.locator('.file-row input[type=checkbox]').nth(0).check();
+      await page.locator('.file-row.file-item').nth(1).locator('.file-title').click({ modifiers: ['Shift'] });
+      await page.waitForFunction(() => document.getElementById('batch-count').textContent.includes('2'));
+      await page.click('#batch-clear');
       // Batch tag and batch name (with {n} sequence) on first two rows without leaving select mode.
       await page.locator('.file-row input[type=checkbox]').nth(0).check();
       await page.locator('.file-row input[type=checkbox]').nth(1).check();
@@ -115,7 +136,10 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
       assert(await page.evaluate(() => [...document.querySelectorAll('.file-row .tag.saved-name-tag')].some(x => x.textContent === '名称：系列1号')), 'list row must show saved custom title chip');
       await page.keyboard.press('Escape'); // blurs batch name input
       await page.keyboard.press('Escape'); // exits multi-select mode
-      await page.waitForFunction(() => document.getElementById('batch-bar').hidden && document.querySelectorAll('.file-row input[type=checkbox]').length === 0);
+      await page.waitForFunction(() => {
+        const cbs = [...document.querySelectorAll('.file-row input[type=checkbox]')];
+        return document.getElementById('batch-bar').hidden && cbs.every(c => getComputedStyle(c).opacity === '0');
+      });
       // Restore a clean tag for 原片A's later organize assertion below (keep 批量专区 or overwrite via input).
       await page.click('.file-row[data-id]:has-text("原片A")');
       await page.fill('#org-tag', '服务端分类');
@@ -318,6 +342,13 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
       await page.waitForSelector('.m-item:has-text("手机测试片")');
       await page.click('.m-item:has-text("手机测试片")');
       await page.waitForSelector('#m-player-modal:not([hidden]) #m-video:not([hidden])');
+      // Mobile opens the player sheet paused (no surprise playback) with an explicit play button.
+      await page.waitForSelector('#m-big-play:not([hidden])');
+      assert(await page.evaluate(() => document.getElementById('m-video').paused), 'mobile player must open paused');
+      await page.click('#m-big-play');
+      await page.waitForFunction(() => !document.getElementById('m-video').paused, null, { timeout: 5000 });
+      await page.waitForFunction(() => document.getElementById('m-big-play').hidden, null, { timeout: 5000 });
+      await page.evaluate(() => document.getElementById('m-video').pause());
       await page.locator('#m-stars .star-btn').nth(3).click();
       await page.click('#m-seen');
       await page.waitForFunction(() => document.getElementById('m-seen').textContent.includes('已看'));

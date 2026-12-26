@@ -6,7 +6,7 @@
   const state = {
     sources: [], targets: [], items: [], dirs: [], source: localStorage.getItem('rm.source') || '',
     dir: '', q: '', filter: '', sort: 'name', order: 'asc', page: 1, pageSize: 200, total: 0,
-    current: null, checked: new Set(), lastProgressSent: 0, scanning: false, orgMetaTimer: null,
+    current: null, checked: new Set(), lastProgressSent: 0, scanning: false, orgMetaTimer: null, selectMode: false, lastCheckedId: null,
   };
   const prefs = JSON.parse(localStorage.getItem('rm.prefs') || '{}');
   if (prefs.sort) { state.sort = prefs.sort; state.order = prefs.order || 'asc'; }
@@ -165,7 +165,8 @@
     }
     if (!state.items.length && !state.dirs.length) box.appendChild(el('div', { class: 'empty-stage', text: state.source ? '目录为空' : '尚未配置源路径，请到「设置」添加' }));
     for (const item of state.items) {
-      const cb = el('input', { type: 'checkbox', 'aria-label': '选择 ' + item.name, checked: state.checked.has(item.id), onclick: (e) => { e.stopPropagation(); if (cb.checked) state.checked.add(item.id); else state.checked.delete(item.id); updateBatchBar(); } });
+      const cb = el('input', { type: 'checkbox', 'aria-label': '选择 ' + item.name, checked: state.checked.has(item.id) });
+      cb.addEventListener('click', (e) => { e.stopPropagation(); toggleChecked(item, e.shiftKey, cb.checked); });
       const sub = el('div', { class: 'file-sub' }, [
         el('span', { text: fmtSize(item.size) }),
       ]);
@@ -179,11 +180,17 @@
       if (item.organized) sub.appendChild(el('span', { class: 'tag', text: '已整理' }));
       if (item.status === 'missing') sub.appendChild(el('span', { class: 'tag warn', text: '缺失' }));
       tag.onclick = (e) => { e.stopPropagation(); toggleWatched(item); };
-      const kids = [];
-      if (state.selectMode) kids.push(cb);
-      kids.push(el('div', { class: 'file-main' }, [el('div', { class: 'file-title', text: item.name, title: item.rel_path }), sub]));
-      kids.push(el('div', { class: 'row-actions' }, [starsNode(item.rating, (s) => rateItem(item, s))]));
-      const row = el('div', { class: 'file-row file-item' + (state.current && state.current.id === item.id ? ' active' : ''), role: 'listitem', 'data-id': item.id, onclick: () => selectMedia(item, true) }, kids);
+      const kids = [
+        cb,
+        el('div', { class: 'file-main' }, [el('div', { class: 'file-title', text: item.name, title: item.rel_path }), sub]),
+        el('div', { class: 'row-actions' }, [starsNode(item.rating, (s) => rateItem(item, s))]),
+      ];
+      const cls = 'file-row file-item' + (state.current && state.current.id === item.id ? ' active' : '') + (state.checked.has(item.id) ? ' picked' : '');
+      const row = el('div', {
+        class: cls, role: 'listitem', 'data-id': item.id,
+        onclick: (e) => onRowClick(item, e),
+        ondblclick: (e) => { e.stopPropagation(); onRowDblClick(item); },
+      }, kids);
       box.appendChild(row);
     }
     $('prev-page').disabled = state.page <= 1;
@@ -196,6 +203,47 @@
     if (item.position > 0) return el('button', { type: 'button', class: 'tag warn', text: '在看' });
     return el('button', { type: 'button', class: 'tag', text: '未看' });
   }
+  // Pointer-drag guard: ignore click when the pointer moved while pressing (avoids mis-taps while scrolling).
+  let pointerDownAt = null;
+  document.addEventListener('pointerdown', (e) => { pointerDownAt = { x: e.clientX, y: e.clientY }; }, true);
+  function isDragGesture(e) { return !!pointerDownAt && (Math.abs(e.clientX - pointerDownAt.x) > 8 || Math.abs(e.clientY - pointerDownAt.y) > 8); }
+
+  function toggleChecked(item, shift, force) {
+    if (!state.selectMode) setSelectMode(true);
+    const ids = state.items.map(i => i.id);
+    if (shift && state.lastCheckedId != null) {
+      const a = ids.indexOf(state.lastCheckedId), b = ids.indexOf(item.id);
+      if (a >= 0 && b >= 0) {
+        const lo = Math.min(a, b), hi = Math.max(a, b);
+        for (let k = lo; k <= hi; k++) state.checked.add(ids[k]);
+      }
+    } else if (force === undefined ? !state.checked.has(item.id) : force) {
+      state.checked.add(item.id);
+    } else {
+      state.checked.delete(item.id);
+    }
+    state.lastCheckedId = item.id;
+    renderList(); updateBatchBar();
+  }
+  function onRowClick(item, e) {
+    if (isDragGesture(e)) return;
+    if (state.selectMode) { toggleChecked(item, e.shiftKey); return; }
+    selectMedia(item, false);
+  }
+  function onRowDblClick(item) {
+    if (state.selectMode) { selectMedia(item, true); return; }
+    if (state.current && state.current.id === item.id) activePlayer.play().catch(() => {});
+    else selectMedia(item, true);
+  }
+
+  function updateBigPlay() {
+    const btn = $('big-play');
+    if (!btn) return;
+    const v = $('video-player');
+    const ready = !!state.current && state.current.kind === 'video' && !v.hidden && v.readyState >= 1 && v.paused && !v.ended;
+    btn.hidden = !ready;
+  }
+
   function updateCheckAll() {
     const c = $('check-all'); if (!c) return;
     const n = state.items.filter(i => state.checked.has(i.id)).length;
@@ -269,7 +317,7 @@
   }
   function setSelectMode(on) {
     state.selectMode = !!on;
-    if (!state.selectMode) state.checked.clear();
+    if (!state.selectMode) { state.checked.clear(); state.lastCheckedId = null; }
     const ws = $('workspace'); if (ws) ws.classList.toggle('select-mode', state.selectMode);
     const btn = $('select-mode-btn');
     if (btn) { btn.textContent = state.selectMode ? '退出多选' : '多选'; btn.classList.toggle('active', state.selectMode); btn.setAttribute('aria-pressed', String(state.selectMode)); }
@@ -339,19 +387,19 @@
     activePlayer.src = base + '/api/media/' + item.id + '/stream';
     activePlayer.load();
     activePlayer.dataset.started = '0';
-    updateResInfo();
+    updateResInfo(); updateBigPlay();
     activePlayer.onloadedmetadata = () => {
       if (activePlayer.tagName === 'VIDEO' && activePlayer.src.indexOf('variant=') === -1 && activePlayer.videoWidth) {
         item._nativeW = activePlayer.videoWidth; item._nativeH = activePlayer.videoHeight;
       }
       api('/api/media/' + item.id + '/duration', { method: 'POST', body: { duration: activePlayer.duration || 0, width: activePlayer.videoWidth || 0, height: activePlayer.videoHeight || 0 } }).catch(() => {});
       if (item.position > 0 && activePlayer.duration && item.position < activePlayer.duration - 5) activePlayer.currentTime = item.position;
-      updateVideoFit(); updateResInfo();
+      updateVideoFit(); updateResInfo(); updateBigPlay();
     };
-    activePlayer.onplaying = () => { activePlayer.dataset.started = '1'; sendProgress(item, activePlayer, true); };
+    activePlayer.onplaying = () => { activePlayer.dataset.started = '1'; sendProgress(item, activePlayer, true); updateBigPlay(); };
     activePlayer.ontimeupdate = () => { const now = Date.now(); if (now - state.lastProgressSent > 5000) { state.lastProgressSent = now; sendProgress(item, activePlayer, false); } };
-    activePlayer.onpause = () => { if (activePlayer.dataset.mediaId) sendProgress(item, activePlayer, false, true); };
-    activePlayer.onended = () => { sendProgress(item, activePlayer, true, true); };
+    activePlayer.onpause = () => { if (activePlayer.dataset.mediaId) sendProgress(item, activePlayer, false, true); updateBigPlay(); };
+    activePlayer.onended = () => { sendProgress(item, activePlayer, true, true); updateBigPlay(); };
     activePlayer.onerror = () => { if (activePlayer.dataset.mediaId && activePlayer.src) $('decode-error').hidden = false; };
     if (autoplay) activePlayer.play().catch(() => {});
     $('now-name').textContent = item.name;
@@ -467,6 +515,7 @@
     $('speed-select').onchange = () => { activePlayer.playbackRate = Number($('speed-select').value); };
     $('loop-check').onchange = () => { $('video-player').loop = $('loop-check').checked; $('audio-player').loop = $('loop-check').checked; };
     $('fullscreen-btn').onclick = () => { if ($('player-box').requestFullscreen) $('player-box').requestFullscreen(); };
+    if ($('big-play')) $('big-play').onclick = () => { if (activePlayer && state.current) activePlayer.play().catch(() => {}); };
     if (typeof ResizeObserver !== 'undefined' && $('player-box')) new ResizeObserver(() => updateVideoFit()).observe($('player-box'));
     window.addEventListener('resize', updateVideoFit);
     document.addEventListener('fullscreenchange', updateVideoFit);

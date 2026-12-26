@@ -55,13 +55,14 @@
   <div class="splitter" id="splitter" title="拖动调整分栏宽度"></div>
   <section class="stage" id="stage">
     <div class="stage-head">
-      <div><h1 id="now-name">选择一个视频开始</h1><p id="now-meta" class="muted">左侧点击文件名即可播放</p></div>
+      <div><h1 id="now-name">选择一个视频开始</h1><p id="now-meta" class="muted">单击预览，双击播放</p></div>
       <div class="stage-buttons"><button id="prev-btn" class="ghost small" type="button" title="上一个 (↑)">⏮ 上一个</button><button id="next-btn" class="ghost small" type="button" title="下一个 (↓)">下一个 ⏭</button></div>
     </div>
     <div class="player-box" id="player-box">
       <video id="video-player" controls playsinline preload="metadata" hidden></video>
       <audio id="audio-player" controls preload="metadata" hidden></audio>
-      <div id="empty-stage" class="empty-stage"><div class="empty-icon">▶</div><p>播放界面支持 5 星打分、已看标记与续播</p></div>
+      <div id="empty-stage" class="empty-stage"><div class="empty-icon">▶</div><p>左侧单击预览，双击或点播放按钮开始播放</p></div>
+      <button id="big-play" class="big-play" type="button" hidden title="播放（空格）">▶ 播放</button>
       <div id="decode-error" class="decode-error" hidden><p>浏览器无法解码这个文件</p><a id="download-link" class="button-link" target="_blank" rel="noopener">下载原文件</a> <button id="decode-transcode-btn" type="button" hidden>转码后播放</button></div>
     </div>
     <div class="player-tools">
