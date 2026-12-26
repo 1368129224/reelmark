@@ -394,6 +394,7 @@
       }
       api('/api/media/' + item.id + '/duration', { method: 'POST', body: { duration: activePlayer.duration || 0, width: activePlayer.videoWidth || 0, height: activePlayer.videoHeight || 0 } }).catch(() => {});
       if (item.position > 0 && activePlayer.duration && item.position < activePlayer.duration - 5) activePlayer.currentTime = item.position;
+      else if (activePlayer.tagName === 'VIDEO' && activePlayer.currentTime === 0) activePlayer.currentTime = 0.05; // force first-frame preview while paused
       updateVideoFit(); updateResInfo(); updateBigPlay();
     };
     activePlayer.onplaying = () => { activePlayer.dataset.started = '1'; sendProgress(item, activePlayer, true); updateBigPlay(); };

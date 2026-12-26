@@ -147,6 +147,7 @@
     active.onloadedmetadata = () => {
       api(`/api/media/${it.id}/duration`, { method: 'POST', body: { duration: active.duration || 0, width: active.videoWidth || 0, height: active.videoHeight || 0 } }).catch(() => {});
       if (it.position > 0 && it.position < active.duration - 5) active.currentTime = it.position;
+      else if (active === $('m-video') && active.currentTime === 0) active.currentTime = 0.05; // force first-frame preview while paused
       fitMobileVideo(); updateMobileBigPlay();
     };
     $('m-video').style.width = ''; $('m-video').style.height = '';
