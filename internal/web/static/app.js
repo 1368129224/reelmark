@@ -218,8 +218,24 @@
     return el('button', { type: 'button', class: 'tag', text: '未看' });
   }
   // Pointer-drag guard: ignore click when the pointer moved while pressing (avoids mis-taps while scrolling).
-  let pointerDownAt = null;
-  document.addEventListener('pointerdown', (e) => { pointerDownAt = { x: e.clientX, y: e.clientY }; }, true);
+  let pointerDownAt = null, pointerDownRowId = null;
+  document.addEventListener('pointerdown', (e) => {
+    pointerDownAt = { x: e.clientX, y: e.clientY };
+    const row = e.target && e.target.closest ? e.target.closest('.file-row[data-id]') : null;
+    pointerDownRowId = row ? row.dataset.id : null;
+  }, true);
+  // Rows are re-rendered on state changes; when the pressed row is replaced before mouseup the click is
+  // dispatched to an ancestor, so replay it against the row that was actually pressed.
+  const listBox = $('file-list');
+  if (listBox) listBox.addEventListener('click', (e) => {
+    if (e.target.closest && e.target.closest('.file-row[data-id]')) return; // the row handler already ran
+    if (e.target.closest && e.target.closest('button, input, select, a')) return;
+    const id = pointerDownRowId;
+    pointerDownRowId = null;
+    if (id == null) return;
+    const item = state.items.find(i => String(i.id) === id);
+    if (item) onRowClick(item, e);
+  });
   function isDragGesture(e) { return !!pointerDownAt && (Math.abs(e.clientX - pointerDownAt.x) > 8 || Math.abs(e.clientY - pointerDownAt.y) > 8); }
 
   function toggleChecked(item, shift, force) {
@@ -241,12 +257,14 @@
     if (fi >= 0) state.focusIdx = fi;
     renderList(); updateBatchBar();
   }
+  let lastSwitchAt = 0;
   function onRowClick(item, e) {
     if (isDragGesture(e)) return;
     if (state.selectMode) { toggleChecked(item, e.shiftKey); return; }
-    // The 2nd click of a double-click must not pause what the 1st click just started.
-    if (e.detail > 1) return;
+    // The 2nd click of the double-click that just switched must not pause what the 1st click started.
+    if (e.detail > 1 && Date.now() - lastSwitchAt < 600) return;
     if (state.current && state.current.id === item.id) { togglePlay(); return; }
+    lastSwitchAt = Date.now();
     selectMedia(item, true); // switching to another video always starts playback
   }
   function onRowDblClick(item) {
@@ -661,6 +679,7 @@
     if ($('organize-btn')) $('organize-btn').onclick = () => organizeFromWorkspace(state.current ? [state.current.id] : []);
     if ($('delete-btn')) $('delete-btn').onclick = () => deleteFromWorkspace();
     if ($('batch-organize')) $('batch-organize').onclick = () => organizeFromWorkspace([...state.checked]);
+    if ($('batch-organize-watched')) $('batch-organize-watched').onclick = organizeWatchedFromWorkspace;
     if ($('batch-delete')) $('batch-delete').onclick = () => deleteBatchFromWorkspace();
 
     // Splitter
@@ -772,6 +791,52 @@
       state.checked.clear(); await loadBrowse();
       if (single && state.items.length) { const next = state.items.find(i => i.id !== ids[0]) || state.items[idx] || state.items[0]; if (next && !next.organized) selectMedia(next, true); }
     } catch (e) { toast(e.message, true); }
+  }
+  // Every watched (and not yet organised) file of the current view: source + directory + search query.
+  async function watchedIDsInScope() {
+    const ids = [];
+    for (let page = 1; page <= 20; page++) {
+      const params = new URLSearchParams({ source: state.source, path: state.dir, q: state.q, filter: 'watched', page: String(page), page_size: '500' });
+      const b = await api('/api/browse?' + params.toString());
+      const items = b.items || [];
+      for (const it of items) if (it.watched && !it.organized && it.status !== 'organized' && it.status !== 'missing') ids.push(it.id);
+      if (items.length < 500) break;
+    }
+    return ids;
+  }
+  // Keep the stage consistent when the file that was playing has just been organised away.
+  function ensureCurrentListed() {
+    if (!state.current || state.items.some(i => i.id === state.current.id)) return;
+    const next = state.items.find(i => !i.organized && i.status !== 'missing' && (i.kind === 'video' || i.kind === 'audio'));
+    if (next) { selectMedia(next, true); return; }
+    activePlayer.pause(); activePlayer.removeAttribute('src'); activePlayer.load(); activePlayer.hidden = true; activePlayer.dataset.mediaId = '';
+    state.current = null; $('empty-stage').hidden = false; $('decode-error').hidden = true;
+    $('watched-toggle').disabled = true; $('now-name').textContent = '选择一个视频开始'; $('now-meta').textContent = '单击文件即播放，再次单击暂停/继续';
+    updateBigPlay(); updateResInfo(); renderList();
+  }
+  // 「整理已观看」: organise every watched file in the current view, regardless of the current selection.
+  async function organizeWatchedFromWorkspace() {
+    if (!state.source) { toast('请先选择源'); return; }
+    const targetId = $('org-target') ? $('org-target').value : '';
+    if (!targetId) { toast('请先选择目标目录'); return; }
+    let ids = [];
+    try { ids = await watchedIDsInScope(); } catch (e) { toast(e.message, true); return; }
+    if (!ids.length) { toast('当前目录没有已看的文件'); return; }
+    const targetName = $('org-target').selectedOptions[0] ? $('org-target').selectedOptions[0].textContent : targetId;
+    const subdir = $('org-subdir') ? $('org-subdir').value.trim() : '';
+    const ok = await confirmModal('确认整理已观看', `将整理当前目录 ${ids.length} 个已看的文件到目标「${targetName}」${subdir ? ' / ' + subdir : ''}。`, '开始整理');
+    if (!ok) return;
+    const payload = { target_id: targetId, ids, subdir, suffix: !!($('org-dice') && $('org-dice').checked), confirm: true };
+    try {
+      const res = await api('/api/organize/run', { method: 'POST', body: payload });
+      toast('整理已开始 #' + res.batch_id);
+      while (true) {
+        await new Promise(r => setTimeout(r, 600));
+        const b = await api('/api/organize/batches/' + res.batch_id);
+        if (b.batch.status !== 'running') { toast('整理完成：' + b.batch.ok_count + ' 成功，' + b.batch.fail_count + ' 失败'); break; }
+      }
+    } catch (e) { toast(e.message, true); }
+    state.checked.clear(); await loadBrowse(); ensureCurrentListed();
   }
   async function deleteFromWorkspace() {
     if (!state.current) { toast('请先选择文件'); return; }

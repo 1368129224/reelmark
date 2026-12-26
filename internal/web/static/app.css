@@ -137,3 +137,6 @@
 .workspace.select-mode .batch-bar{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent-soft)}
 .batch-hint{font-size:.75rem;flex-basis:100%}
 .m-item.playing .m-item-title{color:var(--accent)}
+
+/* Keep 整理所选 and 整理已观看 side by side even when the batch bar wraps */
+.batch-organize-group{display:inline-flex;align-items:center;gap:.3rem;flex-wrap:nowrap}

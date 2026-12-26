@@ -319,6 +319,45 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
       assert(!fs.existsSync(path.join(src, '精选目录', '原片B.webm')), 'delete button did not remove file');
       assert(pageErrors.length === 0, 'browser JS errors: ' + pageErrors.join('; '));
 
+      // 「整理已观看」sits right of 整理所选 and organises every watched file of the current directory.
+      fs.mkdirSync(path.join(src, '已看目录'), { recursive: true });
+      for (const [rel, color] of [['已看目录/已看片1.webm', 'red'], ['已看目录/已看片2.webm', 'blue']]) {
+        execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', `color=c=${color}:s=320x180:d=2`, '-c:v', 'libvpx-vp9', '-b:v', '200k', path.join(src, rel)]);
+      }
+      await page.evaluate(async () => { await fetch('/api/scan', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ source: 'main' }) }); });
+      for (let i = 0; i < 40; i++) {
+        if (!(await page.evaluate(async () => (await (await fetch('/api/scan/status')).json()).running))) break;
+        await sleep(200);
+      }
+      await page.goto(base + '/files');
+      await page.waitForSelector('.file-row.dir-row:has-text("已看目录")');
+      await page.click('.file-row.dir-row:has-text("已看目录")');
+      await page.waitForSelector('.file-row[data-id]');
+      await page.evaluate(async () => {
+        const b = await (await fetch('/api/browse?source=main&path=' + encodeURIComponent('已看目录'))).json();
+        for (const it of b.items) await fetch('/api/media/' + it.id + '/watched', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ watched: true }) });
+      });
+      await page.reload();
+      await page.waitForSelector('.file-row.dir-row:has-text("已看目录")');
+      await page.click('.file-row.dir-row:has-text("已看目录")');
+      await page.waitForSelector('.file-row[data-id]');
+      await page.click('#select-mode-btn');
+      await page.waitForSelector('#batch-bar:not([hidden])');
+      const watchedBtn = await page.evaluate(() => {
+        const a = document.getElementById('batch-organize').getBoundingClientRect(), b = document.getElementById('batch-organize-watched').getBoundingClientRect();
+        return { rightOf: b.left >= a.right - 1, sameRow: Math.abs(a.top - b.top) < 12, enabled: !document.getElementById('batch-organize-watched').disabled, organizeDisabled: document.getElementById('batch-organize').disabled };
+      });
+      assert(watchedBtn.rightOf && watchedBtn.sameRow && watchedBtn.enabled && watchedBtn.organizeDisabled, '整理已观看 must sit right of 整理所选 and stay enabled without a selection: ' + JSON.stringify(watchedBtn));
+      await page.click('#batch-organize-watched');
+      await page.waitForSelector('.modal');
+      await page.locator('.modal button').last().click();
+      await page.waitForFunction(() => ![...document.querySelectorAll('.file-row .file-title')].some(n => n.textContent.includes('已看片')), null, { timeout: 20000 });
+      const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap(e => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]));
+      const movedNames = walk(target).map(f => path.basename(f));
+      assert(movedNames.some(n => n.includes('已看片1')) && movedNames.some(n => n.includes('已看片2')), '整理已观看 must move watched files into the target: ' + JSON.stringify(movedNames));
+      await page.keyboard.press('Escape');
+      assert(pageErrors.length === 0, 'browser JS errors after 整理已观看: ' + pageErrors.join('; '));
+
       // Settings page renders and saves.
       await page.goto(base + '/settings');
       await page.waitForSelector('#save-settings-btn');
