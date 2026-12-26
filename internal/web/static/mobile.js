@@ -249,7 +249,7 @@
     $('m-stars').replaceChildren(...starsNode(rating, async (s) => {
       if (!current) return;
       const old = current.rating; current.rating = s; renderStars(); updatePreview();
-      try { await api(`/api/media/${current.id}/rating`, { method: 'POST', body: { stars: s } }); renderList(); }
+      try { await api(`/api/media/${current.id}/rating`, { method: 'POST', body: { stars: s } }); renderList(); if (s >= 1) saveOrgMetaNow(s); }
       catch (e) { current.rating = old; renderStars(); updatePreview(); toast(e.message, true); }
     }).childNodes);
   }
@@ -276,7 +276,7 @@
       .then((r) => { item.org_tag = r.org_tag; item.title = r.title; return r; })
       .catch((e) => { toast(e.message, true); return null; });
   }
-  function saveOrgMetaNow() {
+  function saveOrgMetaNow(rated) {
     const item = current;
     if (!item) { toast('请先选择视频'); return; }
     const btn = $('m-org-meta-save');
@@ -289,7 +289,8 @@
           item.watched = true; updateSeenBtn(); renderList();
         } catch (e) { toast(`已保存分类和名字，但自动标已看失败：${e.message}`, true); return; }
       }
-      toast(wasWatched ? '已保存分类和名字（已看 ✓）' : '已保存分类和名字，并自动标记为已看');
+      const stars = typeof rated === 'number' ? rated : 0;
+      toast(stars ? `已评 ${stars} 星，并自动保存分类和名字，标记为已看` : (wasWatched ? '已保存分类和名字（已看 ✓）' : '已保存分类和名字，并自动标记为已看'));
       if (btn) { btn.textContent = '已保存 ✓'; setTimeout(() => { btn.textContent = '保存'; }, 1500); }
     });
   }

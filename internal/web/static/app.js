@@ -398,7 +398,46 @@
   async function rateItem(item, stars) {
     const old = item.rating; item.rating = stars; renderList(); if (state.current && state.current.id === item.id) updatePlayerRating();
     try { await api('/api/media/' + item.id + '/rating', { method: 'POST', body: { stars } }); }
-    catch (e) { item.rating = old; renderList(); if (state.current && state.current.id === item.id) updatePlayerRating(); toast(e.message, true); }
+    catch (e) { item.rating = old; renderList(); if (state.current && state.current.id === item.id) updatePlayerRating(); toast(e.message, true); return; }
+    // Starring a file stamps its category + name and marks it watched.
+    if (stars >= 1) stampAfterRate(item);
+  }
+  // Persist category/name (current file: whatever is in the inputs; other rows: saved value or derived default) and mark watched.
+  async function stampOne(item) {
+    const isCur = !!state.current && state.current.id === item.id;
+    if (isCur) {
+      updatePreview();
+      const r = await flushOrgMeta(item);
+      if (!r) return false;
+    } else {
+      const r = await api('/api/media/' + item.id + '/org-meta', { method: 'POST', body: { tag: item.org_tag || defaultTag(item.rel_path), name: item.title && item.title !== '未命名' ? item.title : deriveTitle(item.name), suffix: false } });
+      item.org_tag = r.org_tag; item.title = r.title;
+    }
+    if (!item.watched) {
+      await api('/api/media/' + item.id + '/watched', { method: 'POST', body: { watched: true } });
+      item.watched = true;
+    }
+    return true;
+  }
+  async function stampAfterRate(item) {
+    try {
+      await stampOne(item);
+      renderList(); updatePlayerButtons();
+      if (state.current && state.current.id === item.id) updatePreview();
+      toast(`已评 ${item.rating} 星，并自动保存分类「${item.org_tag}」/名字「${item.title}」，标记为已看`);
+    } catch (e) {
+      renderList(); updatePlayerButtons();
+      toast('已评分，但自动保存分类/名字/已看失败：' + e.message, true);
+    }
+  }
+  async function stampBatchAfterRate(ids) {
+    const set = new Set(ids);
+    let ok = 0;
+    for (const it of state.items.filter(i => set.has(i.id))) {
+      try { if (await stampOne(it)) ok++; } catch { /* keep stamping the rest */ }
+    }
+    renderList(); updatePlayerButtons();
+    toast(`已为 ${ok} 个文件评分，并自动保存分类/名字、标记为已看`);
   }
   async function toggleWatched(item, explicit) {
     const next = explicit !== undefined ? explicit : !item.watched;
@@ -580,7 +619,9 @@
     });
     $('batch-stars').onchange = async () => {
       const val = $('batch-stars').value; if (val === '') return;
-      try { await api('/api/media/batch', { method: 'POST', body: { ids: [...state.checked], action: 'rate', stars: Number(val) } }); $('batch-stars').value = ''; await loadBrowse(); } catch (e) { toast(e.message, true); }
+      const ids = [...state.checked];
+      try { await api('/api/media/batch', { method: 'POST', body: { ids, action: 'rate', stars: Number(val) } }); $('batch-stars').value = ''; await loadBrowse(); } catch (e) { toast(e.message, true); return; }
+      if (Number(val) >= 1) await stampBatchAfterRate(ids);
     };
     $('prev-page').onclick = () => { if (state.page > 1) { state.page--; loadBrowse().catch(() => {}); } };
     $('next-page').onclick = () => { if (state.page * state.pageSize < state.total) { state.page++; loadBrowse().catch(() => {}); } };

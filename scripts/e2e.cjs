@@ -249,6 +249,27 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
       assert(fitInfo.leftOfSpeed && fitInfo.labelPos === 'player-tools', 'resolution info must sit left of speed control: ' + JSON.stringify(fitInfo));
       assert((await page.textContent('#name-preview')).startsWith('5星-'), 'single star widget must also drive filename preview');
 
+      // Rating a non-current row auto-stamps category/name + watched (then restore the row for later assertions).
+      const rowInfo = await page.evaluate(() => {
+        const rows = [...document.querySelectorAll('.file-row.file-item')];
+        const r = rows.find(x => !x.classList.contains('active')) || rows[rows.length - 1];
+        const it = RM.state.items.find(i => String(i.id) === r.dataset.id);
+        return { id: it.id, org_tag: it.org_tag || '', title: it.title || '', watched: !!it.watched, rating: it.rating || 0 };
+      });
+      const starIdx = rowInfo.rating === 4 ? 2 : 3;
+      await page.locator(`.file-row.file-item[data-id="${rowInfo.id}"] .star-btn`).nth(starIdx).click();
+      await page.waitForFunction(async ({ id, stars }) => {
+        const b = await (await fetch('/api/browse?source=main')).json();
+        const it = b.items.find(i => String(i.id) === String(id));
+        return !!it && it.watched === true && !!it.org_tag && !!it.title && it.rating === stars;
+      }, { id: rowInfo.id, stars: starIdx + 1 }, { timeout: 6000 });
+      await page.evaluate(async (r) => {
+        const h = { 'Content-Type': 'application/json' };
+        await fetch('/api/media/' + r.id + '/org-meta', { method: 'POST', headers: h, body: JSON.stringify({ tag: r.org_tag, name: r.title }) });
+        await fetch('/api/media/' + r.id + '/watched', { method: 'POST', headers: h, body: JSON.stringify({ watched: r.watched }) });
+        await fetch('/api/media/' + r.id + '/rating', { method: 'POST', headers: h, body: JSON.stringify({ stars: r.rating }) });
+      }, rowInfo);
+
       if (process.env.E2E_TRANSCODE === '1') {
         await page.click('#transcode-btn');
         await page.waitForFunction(() => document.getElementById('video-player').src.includes('variant=720p'), null, { timeout: 45000 });
@@ -375,8 +396,18 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
       await page.waitForFunction(() => document.getElementById('m-big-play').hidden, null, { timeout: 5000 });
       await page.evaluate(() => document.getElementById('m-video').pause());
       await page.locator('#m-stars .star-btn').nth(3).click();
+      // Mobile rating auto-stamps category/name and marks the file watched.
+      await page.waitForFunction(() => document.getElementById('m-seen').textContent.includes('已看'), null, { timeout: 6000 });
+      await page.waitForFunction(async () => {
+        const b = await (await fetch('/api/browse?source=main')).json();
+        const it = b.items.find(i => i.name.includes('手机测试片'));
+        return !!it && it.watched === true && !!it.org_tag && !!it.title;
+      }, null, { timeout: 6000 });
+      // The 已看 button still toggles both ways.
       await page.click('#m-seen');
-      await page.waitForFunction(() => document.getElementById('m-seen').textContent.includes('已看'));
+      await page.waitForFunction(() => document.getElementById('m-seen').textContent.includes('标为已看'), null, { timeout: 5000 });
+      await page.click('#m-seen');
+      await page.waitForFunction(() => document.getElementById('m-seen').textContent.includes('已看'), null, { timeout: 5000 });
       await page.click('#m-org-details summary');
       await page.click('#m-newdir');
       await page.waitForSelector('.pathpicker-modal');
