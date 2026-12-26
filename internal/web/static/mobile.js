@@ -66,7 +66,7 @@
     for (const sid of ['m-target', 'm-root-target']) if ($(sid).value !== id) $(sid).value = id;
   }
   $('m-target').onchange = () => { syncTargetSelects($('m-target').value); restoreSubdir(); saveSubdir(); updatePreview(); };
-  $('m-subdir').addEventListener('input', saveSubdir);
+  $('m-subdir').addEventListener('input', () => { saveSubdir(); updatePreview(); });
   $('m-root-target').onchange = () => { syncTargetSelects($('m-root-target').value); updateTargetRoot(); };
 
   async function loadList() {
@@ -269,6 +269,29 @@
     const tag = $('m-tag').value.trim() || '未分类', name = $('m-name-input').value.trim() || '未命名';
     const ext = current ? current.ext : '.mp4';
     $('m-preview').textContent = `${n}星-${tag}-${name}${ext}`;
+    updateDstPreview();
+  }
+  // Server-side destination preview: target root + sub-directory template + extra sub-directory.
+  let dstPreviewTimer = null;
+  function updateDstPreview() {
+    const box = $('m-dst-preview'); if (!box) return;
+    const n = current && current.rating >= 1 ? current.rating : 4;
+    const tag = $('m-tag').value.trim() || '未分类', name = $('m-name-input').value.trim() || '未命名';
+    const ext = current ? String(current.ext || '.mp4') : '.mp4';
+    const targetId = $('m-target').value, subdir = $('m-subdir').value.trim();
+    clearTimeout(dstPreviewTimer);
+    dstPreviewTimer = setTimeout(async () => {
+      try {
+        const r = await api('/api/settings/preview-name', { method: 'POST', body: { target_id: targetId, subdir, stars: n, tag, name, ext: ext.replace(/^\./, '') } });
+        box.textContent = r.abs || r.path;
+        const warn = $('m-dst-warn');
+        if (warn) {
+          const first = subdir.split('/').filter(Boolean)[0] || '';
+          const tplSegs = String(r.subdir || '').split('/').filter(Boolean);
+          warn.textContent = first && (first === tag || tplSegs.includes(first)) ? `⚠ 额外子目录「${first}」与分类目录重复，建议清空` : '';
+        }
+      } catch (e) { box.textContent = `（预览失败：${e.message}）`; }
+    }, 250);
   }
   function flushOrgMeta(item) {
     clearTimeout(orgMetaTimer);

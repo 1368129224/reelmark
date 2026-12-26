@@ -11,3 +11,5 @@ node_modules/
 test-results/
 playwright-report/
 /docker-compose.yml
+__pycache__/
+*.pyc

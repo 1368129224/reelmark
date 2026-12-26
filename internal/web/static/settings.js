@@ -79,7 +79,7 @@
     const box = clear($('targets-list'));
     if (!cfg.targets.length) { box.appendChild(el('p', { class: 'muted', text: '还没有整理目标，点击右上角「添加目标」。' })); return; }
     const table = el('table'), trh = el('tr');
-    for (const h of ['id', '名称', '路径', '方式', '冲突', '命名模板 / 实时预览', '子目录模板', '']) trh.appendChild(el('th', { text: h }));
+    for (const h of ['id', '名称', '目标根目录', '方式', '冲突', '命名模板 / 实时预览', '子目录模板（按分类建目录，如 {{ .Tag }}）', '']) trh.appendChild(el('th', { text: h }));
     table.appendChild(el('thead', {}, trh)); const tb = el('tbody');
     cfg.targets.forEach((t, i) => {
       const preview = el('div', { class: 'muted', style: 'font-size:.76rem;margin-top:.25rem' });

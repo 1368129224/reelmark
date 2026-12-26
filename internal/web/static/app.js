@@ -576,6 +576,36 @@
     const ext = state.current ? state.current.ext : '.mp4';
     const dice = $('org-dice') && $('org-dice').checked ? '-xxxxxx' : '';
     if ($('name-preview')) $('name-preview').textContent = n + '星-' + tag + '-' + name + dice + ext;
+    updateDstPreview();
+  }
+  // Ask the server where the file would really land: target root + sub-directory template + extra sub-directory.
+  let dstPreviewTimer = null;
+  function updateDstPreview() {
+    const box = $('dst-preview'); if (!box) return;
+    const n = state.current && state.current.rating >= 1 ? state.current.rating : 4;
+    const tag = $('org-tag') ? ($('org-tag').value.trim() || '未分类') : '未分类';
+    const name = $('org-name') ? ($('org-name').value.trim() || '未命名') : '未命名';
+    const ext = state.current ? String(state.current.ext || '.mp4') : '.mp4';
+    const targetId = $('org-target') ? $('org-target').value : '';
+    const subdir = $('org-subdir') ? $('org-subdir').value.trim() : '';
+    clearTimeout(dstPreviewTimer);
+    dstPreviewTimer = setTimeout(async () => {
+      try {
+        const r = await api('/api/settings/preview-name', { method: 'POST', body: { target_id: targetId, subdir, stars: n, tag, name, ext: ext.replace(/^\./, '') } });
+        box.textContent = r.abs || r.path;
+        const warn = $('dst-warn');
+        if (warn) {
+          const first = subdir.split('/').filter(Boolean)[0] || '';
+          const tplSegs = String(r.subdir || '').split('/').filter(Boolean);
+          const dup = !!first && (first === tag || tplSegs.includes(first));
+          clear(warn);
+          if (dup) {
+            warn.append(`⚠ 额外子目录「${first}」与分类目录重复，会多套一层：`);
+            warn.append(el('button', { type: 'button', class: 'link-btn', text: '清空', onclick: () => { $('org-subdir').value = ''; saveWorkspaceTarget(''); updatePreview(); } }));
+          }
+        }
+      } catch (e) { box.textContent = `（预览失败：${e.message}）`; }
+    }, 250);
   }
 
   function orgMetaBody(item) {
@@ -665,12 +695,12 @@
     }
     if ($('org-meta-save')) $('org-meta-save').onclick = () => saveOrgMetaNow($('org-meta-save'));
     $('org-dice').addEventListener('input', () => { updatePreview(); saveOrgMeta(); });
-    if ($('org-target')) $('org-target').onchange = () => { localStorage.setItem('rm.target', $('org-target').value); restoreWorkspaceTargetSubdir(); };
-    if ($('org-subdir')) $('org-subdir').addEventListener('input', () => saveWorkspaceTarget($('org-subdir').value));
+    if ($('org-target')) $('org-target').onchange = () => { localStorage.setItem('rm.target', $('org-target').value); restoreWorkspaceTargetSubdir(); updatePreview(); };
+    if ($('org-subdir')) $('org-subdir').addEventListener('input', () => { saveWorkspaceTarget($('org-subdir').value); updatePreview(); });
     if ($('org-subdir-browse')) $('org-subdir-browse').onclick = () => {
       if (!window.RMPathPicker || !$('org-target').value) { toast('请先选择目标目录'); return; }
       window.RMPathPicker.open({ targetId: $('org-target').value, mode: 'subdir', initialRel: $('org-subdir').value, title: '选择或新建目标子目录', onChoose: (rel) => {
-        $('org-subdir').value = rel; saveWorkspaceTarget(rel); toast(rel ? '已选中子目录：' + rel : '已选中目标根目录');
+        $('org-subdir').value = rel; saveWorkspaceTarget(rel); updatePreview(); toast(rel ? '已选中子目录：' + rel : '已选中目标根目录');
       } });
     };
     $('org-dice').checked = localStorage.getItem('rm.dice') === '1';

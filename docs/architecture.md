@@ -51,7 +51,7 @@ path            = "/media/target1"
 mode            = "move"          # move | copy
 on_conflict     = "rename"        # rename | suffix | skip | overwrite
 template        = "{{ .Stars }}星-{{ .Tag }}-{{ .Name }}"
-subdir_template = ""              # 如 "{{ .Stars }}星/{{ .Tag }}"
+subdir_template = "{{ .Tag }}"      # 按分类建子目录；目标 path 只填库根
 
 [organize]
 default_target           = "lib"
@@ -221,7 +221,7 @@ preview(条件)                 run(条件, target_id, 可覆盖 mode/template)
 
 **单文件安全规则（沿用并加强 tgshelf 的做法）**
 
-1. 源路径 `SafeJoin(源根, rel_path)`；目标路径 `SafeJoin(目标根, subdir + 模板渲染名)`。
+1. 源路径 `SafeJoin(源根, rel_path)`；目标路径 = `SafeJoin(目标根, subdir_template 渲染结果)` → 再 `SafeJoin(…, 工作区/整理中心传入的额外 subdir)` → 再拼模板渲染名。三段依次拼接，**目标根目录只应是库根**（如 `/media/target1`），按分类分层交给 `subdir_template = "{{ .Tag }}"`。
 2. 渲染名过 `Sanitize`（`/ \ : * ? " < > |`、控制字符、BOM、尾部点空格、Windows 保留名、`..`、长度按字节截断且不切断 UTF-8）。
 3. 模板输出再过一次 `SafeJoin` 校验（防止模板里写 `../`）。
 4. 目标已存在：按 `on_conflict` 处理；`rename` 最多尝试 1000 次 ` (n)`；`suffix` 生成 6 位 `[a-z0-9]`，冲突重生成（最多 12 次）；`overwrite` 需显式配置。
@@ -260,7 +260,9 @@ preview(条件)                 run(条件, target_id, 可覆盖 mode/template)
 | `sanitize` | 显式净化（渲染后仍会统一净化一次） |
 | `now` / `date` | 时间 |
 
-- **子目录模板**：`subdir_template` 独立渲染（例如 `{{ .Stars }}星/{{ .Tag }}`），每一级都过 `Sanitize`，再 `SafeJoin` 到目标根。
+- **子目录模板**：`subdir_template` 独立渲染（推荐 `{{ .Tag }}`，即按分类建子目录），每一级都过 `Sanitize`，再 `SafeJoin` 到目标根。
+- **额外子目录**：工作区/移动端/整理中心传入的 `subdir` 参数会追加在子目录模板之后（同样 `Sanitize` + `SafeJoin`），留空则只有子目录模板这一层。
+- **落点预览**：`POST /api/settings/preview-name` 接受 `target_id` + `subdir`，返回与实际整理完全一致的 `path`（相对目标根）与 `abs`（绝对路径）。
 - **扩展名**：若渲染结果已带同名扩展名则不重复追加；否则追加原扩展名。
 - **预览**：整理条上实时显示最终文件名（浏览器里用同一套规则的 JS 镜像；服务端 `preview` 接口是权威结果）。
 

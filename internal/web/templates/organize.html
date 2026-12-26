@@ -16,7 +16,7 @@
       <label>方式<select id="o-mode"><option value="move">移动（源文件移走）</option><option value="copy">复制（源文件保留）</option></select></label>
       <label>冲突策略<select id="o-conflict"><option value="rename">重命名 (n)</option><option value="suffix">随机后缀</option><option value="skip">跳过</option><option value="overwrite">覆盖（谨慎）</option></select></label>
       <label>文件名模板<input id="o-template" value="{{.Template}}" spellcheck="false"></label>
-      <label>子目录模板（可选）<input id="o-subdir-template" placeholder="如 {{.Stars}}星/{{.Tag}}" spellcheck="false"></label>
+      <label>子目录模板（可选，如 {{ .Tag }} 按分类建子目录）<input id="o-subdir-template" placeholder="如 {{ .Tag }}" spellcheck="false"></label>
     </div>
     <div class="toolbar" style="margin-top:1rem"><button id="o-preview" class="ghost" type="button">预览计划</button><button id="o-run" type="button">开始整理</button><label class="muted"><input id="o-all-plan" type="checkbox" checked> 选择全部预览项</label><span id="o-summary" class="muted"></span></div>
     <div id="o-plan-box" class="table-wrap"></div>

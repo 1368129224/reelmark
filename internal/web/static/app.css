@@ -140,3 +140,9 @@
 
 /* Keep 整理所选 and 整理已观看 side by side even when the batch bar wraps */
 .batch-organize-group{display:inline-flex;align-items:center;gap:.3rem;flex-wrap:nowrap}
+
+/* Destination path preview in the organise strip */
+.dst-line{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+#dst-preview{word-break:break-all}
+.warn-text{color:var(--danger);font-size:.78rem}
+.m-preview .warn-text{display:block;margin-top:.15rem}

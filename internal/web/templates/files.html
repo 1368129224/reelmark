@@ -84,12 +84,12 @@
         <button id="org-meta-save" class="ghost small" type="button" title="保存分类和名字（输入框内按回车也可保存）">保存</button>
         <label class="dice-label" title="整理时自动追加 6 位随机后缀"><input id="org-dice" type="checkbox"> 🎲</label>
         <select id="org-target" aria-label="目标目录"></select>
-        <input id="org-subdir" type="text" placeholder="子目录(可选)" class="subdir-input" aria-label="子目录" title="可输入或点击右侧按钮选择/新建">
+        <input id="org-subdir" type="text" placeholder="额外子目录(可选)" class="subdir-input" aria-label="额外子目录" title="在目标的「子目录模板」（默认按分类建目录）之后再追加一层；一般留空即可">
         <button id="org-subdir-browse" class="ghost small" type="button" title="选择或新建子目录">📁</button>
         <button id="organize-btn" data-m2 type="button">整理</button>
         <button id="delete-btn" data-m2 class="danger" type="button">删除</button>
       </div>
-      <div class="preview-line">预览：<code id="name-preview">4星-未分类-未命名.mp4</code><span id="scan-status" class="muted"></span></div>
+      <div class="preview-line">预览：<code id="name-preview">4星-未分类-未命名.mp4</code><span class="dst-line">→ 实际落点：<code id="dst-preview">—</code></span><span id="dst-warn" class="warn-text"></span><span id="scan-status" class="muted"></span></div>
     </div>
   </section>
 </main>

@@ -118,6 +118,8 @@ func (s *Server) handlePreviewName(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Template       string `json:"template"`
 		SubdirTemplate string `json:"subdir_template"`
+		TargetID       string `json:"target_id"`
+		Subdir         string `json:"subdir"`
 		Stars          int    `json:"stars"`
 		Tag            string `json:"tag"`
 		Name           string `json:"name"`
@@ -126,6 +128,20 @@ func (s *Server) handlePreviewName(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
 		return
+	}
+	// With a target id the preview mirrors exactly what organising will do: the target's own
+	// template + sub-directory template, then the extra sub-directory typed in the workspace.
+	root := ""
+	if body.TargetID != "" {
+		if t, ok := s.Config().Target(body.TargetID); ok {
+			if body.Template == "" {
+				body.Template = t.Template
+			}
+			if body.SubdirTemplate == "" {
+				body.SubdirTemplate = t.SubdirTemplate
+			}
+			root = configTargetPath(s.opts.ConfigPath, t.Path)
+		}
 	}
 	if body.Stars < 1 || body.Stars > 5 {
 		body.Stars = 4
@@ -165,11 +181,25 @@ func (s *Server) handlePreviewName(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "子目录不合法"})
 		return
 	}
-	full := name
-	if sub != "" {
-		full = filepath.ToSlash(sub) + "/" + name
+	extra, err := naming.SanitizeSubdir(body.Subdir)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "子目录不合法"})
+		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"name": name, "path": full})
+	// Same order as the organise engine: target root → sub-directory template → extra sub-directory → file name.
+	full := name
+	if extra != "" {
+		full = filepath.ToSlash(extra) + "/" + full
+	}
+	if sub != "" {
+		full = filepath.ToSlash(sub) + "/" + full
+	}
+	out := map[string]any{"name": name, "path": full, "subdir": sub, "extra_subdir": extra}
+	if root != "" {
+		out["root"] = root
+		out["abs"] = filepath.ToSlash(filepath.Join(root, full))
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleTestPaths(w http.ResponseWriter, r *http.Request) {
