@@ -33,6 +33,20 @@
           <button id="batch-organize" data-m2 class="small" type="button">整理所选</button>
           <button id="batch-delete" data-m2 class="danger small" type="button">删除</button>
         </div>
+        <div class="batch-meta-edit">
+          <div class="batch-meta-row">
+            <span class="batch-meta-label">改分类</span>
+            <input id="batch-tag-input" type="text" placeholder="新分类，应用到所选文件" autocomplete="off">
+            <button id="batch-tag-apply" class="ghost small" type="button">应用分类</button>
+          </div>
+          <div class="batch-meta-row">
+            <span class="batch-meta-label">改名字</span>
+            <input id="batch-name-input" type="text" placeholder="如 合集{n}（含 {n} 自动替换序号）" autocomplete="off">
+            <label class="muted batch-seq-label" title="不含 {n} 时自动在末尾加 -1、-2… 防止重名"><input id="batch-name-seq" type="checkbox" checked> 加序号</label>
+            <button id="batch-name-apply" class="ghost small" type="button">应用名字</button>
+          </div>
+          <div id="batch-name-preview" class="muted batch-name-preview"></div>
+        </div>
       </div>
     </div>
     <div id="file-list" class="file-list" role="list"></div>

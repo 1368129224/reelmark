@@ -99,8 +99,29 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
       assert(await page.evaluate(() => document.querySelectorAll('.file-row input[type=checkbox]').length > 0 && document.getElementById('batch-delete').disabled), 'select mode should show checkboxes and disable actions when 0 selected');
       await page.locator('.file-row input[type=checkbox]').first().check();
       await page.waitForFunction(() => !document.getElementById('batch-delete').disabled && document.getElementById('batch-count').textContent.includes('1'));
-      await page.keyboard.press('Escape');
+      // Batch tag and batch name (with {n} sequence) on first two rows without leaving select mode.
+      await page.locator('.file-row input[type=checkbox]').nth(0).check();
+      await page.locator('.file-row input[type=checkbox]').nth(1).check();
+      await page.fill('#batch-tag-input', '批量专区');
+      await page.locator('#batch-tag-input').press('Enter');
+      await page.waitForFunction(() => document.querySelectorAll('.file-row .tag.cat-tag').length >= 2);
+      await page.fill('#batch-name-input', '系列{n}号');
+      await page.locator('#batch-name-input').press('Enter');
+      await page.waitForFunction(async () => {
+        const b = await (await fetch('/api/browse?source=main')).json();
+        const a = b.items.filter(i => i.org_tag === '批量专区');
+        return a.length === 2 && a.some(i => i.title === '系列1号') && a.some(i => i.title === '系列2号') && a.every(i => i.org_tag === '批量专区');
+      }, null, { timeout: 5000 });
+      assert(await page.evaluate(() => [...document.querySelectorAll('.file-row .tag.saved-name-tag')].some(x => x.textContent === '名称：系列1号')), 'list row must show saved custom title chip');
+      await page.keyboard.press('Escape'); // blurs batch name input
+      await page.keyboard.press('Escape'); // exits multi-select mode
       await page.waitForFunction(() => document.getElementById('batch-bar').hidden && document.querySelectorAll('.file-row input[type=checkbox]').length === 0);
+      // Restore a clean tag for 原片A's later organize assertion below (keep 批量专区 or overwrite via input).
+      await page.click('.file-row[data-id]:has-text("原片A")');
+      await page.fill('#org-tag', '服务端分类');
+      await page.fill('#org-name', '服务端名称');
+      await page.click('#org-meta-save');
+      await page.waitForFunction(() => document.getElementById('org-meta-save').textContent.includes('已保存'));
       let srv;
       for (let i = 0; i < 40; i++) {
         srv = await page.evaluate(async () => {
@@ -123,6 +144,17 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
       let shown = await page.evaluate(() => [document.getElementById('org-tag').value, document.getElementById('org-name').value, document.getElementById('name-preview').textContent]);
       assert(shown[0] === '服务端分类' && shown[1] === '服务端名称' && shown[2].includes('4星-服务端分类-服务端名称'), 'org meta not restored after reload: ' + JSON.stringify(shown));
       await page.fill('#org-subdir', ''); // clear test subdir for root organise assertion below
+      // Clear the second item's saved org_tag via API so inheritance test sees an unsaved target.
+      await page.evaluate(async () => {
+        const b = await (await fetch('/api/browse?source=main')).json();
+        for (const it of b.items.filter(i => i.org_tag === '批量专区')) {
+          await fetch('/api/media/' + it.id + '/org-meta', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ tag: '', name: '' }) });
+        }
+      });
+      await page.reload();
+      await page.waitForSelector('.file-row[data-id]');
+      await page.waitForFunction(() => document.getElementById('org-target').options.length > 0);
+      await page.click('.file-row[data-id]:has-text("原片A")');
       // Same-directory inheritance of tag/name to next video (unsaved inputs inherited + flushed on switch).
       await page.click('.file-row[data-id]:has-text("原片A")');
       await page.waitForSelector('#video-player:not([hidden])');

@@ -104,3 +104,5 @@
 | `/organize` | 整理中心（计划 / 执行 / 历史 / 撤销） |
 | `/settings` | 设置 |
 | `/m` | 手机极简版 |
+
+- `POST /api/media/batch` 新增动作：`{"ids":[...], "action":"tag", "tag":"分类名"}` 批量改分类（不动 title）；`{"ids":[...], "action":"name", "names":["名1","名2"]}` 按 ids 顺序逐个改名字（不动 org_tag，names 长度须与 ids 一致）。

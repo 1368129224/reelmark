@@ -32,6 +32,54 @@ func (s *Store) SetRating(ctx context.Context, ids []int64, stars int) (int, err
 	return n, tx.Commit()
 }
 
+// SetOrgTag sets org_tag for multiple items without touching their title.
+func (s *Store) SetOrgTag(ctx context.Context, ids []int64, tag string) (int, error) {
+	tag = strings.TrimSpace(tag)
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	n := 0
+	for _, id := range ids {
+		r, err := tx.ExecContext(ctx, `UPDATE media SET org_tag=? WHERE id=? AND status!='deleted'`, tag, id)
+		if err != nil {
+			return n, err
+		}
+		c, _ := r.RowsAffected()
+		n += int(c)
+	}
+	return n, tx.Commit()
+}
+
+// SetOrgTitles sets each item's title from titles[i] without touching its org_tag.
+func (s *Store) SetOrgTitles(ctx context.Context, ids []int64, titles []string) (int, error) {
+	if len(ids) != len(titles) {
+		return 0, fmt.Errorf("ids 与 titles 长度不一致")
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	n := 0
+	for i, id := range ids {
+		r, err := tx.ExecContext(ctx, `UPDATE media SET title=? WHERE id=? AND status!='deleted'`, strings.TrimSpace(titles[i]), id)
+		if err != nil {
+			return n, err
+		}
+		c, _ := r.RowsAffected()
+		n += int(c)
+	}
+	return n, tx.Commit()
+}
+
 func (s *Store) SetWatched(ctx context.Context, ids []int64, watched bool, resetProgress bool) (int, error) {
 	if len(ids) == 0 {
 		return 0, nil

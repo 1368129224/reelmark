@@ -248,12 +248,14 @@ func (s *Server) handleMediaDuration(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleBatch(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		IDs      []int64 `json:"ids"`
-		Action   string  `json:"action"`
-		Stars    int     `json:"stars"`
-		Watched  bool    `json:"watched"`
-		Confirm  bool    `json:"confirm"`
-		TargetID string  `json:"target_id"`
+		IDs      []int64  `json:"ids"`
+		Action   string   `json:"action"`
+		Stars    int      `json:"stars"`
+		Watched  bool     `json:"watched"`
+		Confirm  bool     `json:"confirm"`
+		TargetID string   `json:"target_id"`
+		Tag      string   `json:"tag"`
+		Names    []string `json:"names"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20)).Decode(&body); err != nil || len(body.IDs) == 0 || len(body.IDs) > 5000 {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "ids 不能为空（单批最多 5000）"})
@@ -267,6 +269,29 @@ func (s *Server) handleBatch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "updated": n, "failed": []any{}})
+	case "tag":
+		tag := strings.TrimSpace(body.Tag)
+		if tag == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "批量分类不能为空"})
+			return
+		}
+		n, err := s.db.SetOrgTag(r.Context(), body.IDs, tag)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "updated": n, "org_tag": tag})
+	case "name":
+		if len(body.Names) != len(body.IDs) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "names 数量需与 ids 一致"})
+			return
+		}
+		n, err := s.db.SetOrgTitles(r.Context(), body.IDs, body.Names)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "updated": n})
 	case "watched":
 		n, err := s.db.SetWatched(r.Context(), body.IDs, body.Watched, s.Config().Playback.ResetProgressOnUnwatch)
 		if err != nil {

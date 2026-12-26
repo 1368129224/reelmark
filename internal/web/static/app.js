@@ -169,6 +169,10 @@
       const sub = el('div', { class: 'file-sub' }, [
         el('span', { text: fmtSize(item.size) }),
       ]);
+      if (item.org_tag) sub.appendChild(el('span', { class: 'tag cat-tag', text: '分类：' + item.org_tag, title: '已保存分类' }));
+      if (item.title && item.title !== '未命名' && item.title !== deriveTitle(item.name)) {
+        sub.appendChild(el('span', { class: 'tag saved-name-tag', text: '名称：' + item.title, title: '已保存名称' }));
+      }
       if (item.duration) sub.appendChild(el('span', { text: fmtTime(item.duration) }));
       const tag = watchedTag(item);
       sub.appendChild(tag);
@@ -203,8 +207,65 @@
     if (!b) return;
     b.hidden = !state.selectMode;
     if ($('batch-count')) $('batch-count').textContent = '已选 ' + state.checked.size + ' 个';
-    for (const btn of b.querySelectorAll('[data-batch], #batch-organize, #batch-delete, #batch-stars')) btn.disabled = state.checked.size === 0;
+    for (const btn of b.querySelectorAll('[data-batch], #batch-organize, #batch-delete, #batch-stars, #batch-tag-apply, #batch-name-apply')) btn.disabled = state.checked.size === 0;
     updateCheckAll();
+    updateBatchNamePreview();
+  }
+  function orderedCheckedIDs() {
+    const onPage = state.items.filter(i => state.checked.has(i.id)).map(i => i.id);
+    const seen = new Set(onPage);
+    return onPage.concat([...state.checked].filter(id => !seen.has(id)));
+  }
+  function batchNameFor(template, useSeq, idx) {
+    let out = template;
+    if (out.includes('{nn}')) out = out.replaceAll('{nn}', String(idx).padStart(2, '0'));
+    if (out.includes('{n}')) out = out.replaceAll('{n}', String(idx));
+    else if (!out.includes('{nn}') && useSeq) out = `${out}-${idx}`;
+    return out;
+  }
+  function computeBatchNames(template, ids) {
+    const useSeq = !!($('batch-name-seq') && $('batch-name-seq').checked);
+    return ids.map((_, k) => batchNameFor(template, useSeq, k + 1));
+  }
+  function updateBatchNamePreview() {
+    const box = $('batch-name-preview'), inp = $('batch-name-input');
+    if (!box || !inp) return;
+    const t = inp.value.trim();
+    if (!t) { box.textContent = ''; return; }
+    const ids = orderedCheckedIDs();
+    const names = ids.length ? computeBatchNames(t, ids) : [1, 2, 3].map(i => batchNameFor(t, !!($('batch-name-seq') && $('batch-name-seq').checked), i));
+    const sample = names.slice(0, 3).join(' · ');
+    box.textContent = (ids.length ? '预览：' : '示例（勾选后应用）：') + sample + (ids.length > 3 ? ` …（共 ${ids.length} 个）` : '');
+  }
+  async function applyBatchTag() {
+    const ids = orderedCheckedIDs();
+    const tag = ($('batch-tag-input') ? $('batch-tag-input').value : '').trim();
+    if (!ids.length) { toast('请先勾选文件'); return; }
+    if (!tag) { toast('请先输入要批量设置的分类'); return; }
+    try {
+      const r = await api('/api/media/batch', { method: 'POST', body: { ids, action: 'tag', tag } });
+      const set = new Set(ids);
+      for (const it of state.items) if (set.has(it.id)) it.org_tag = tag;
+      if (state.current && set.has(state.current.id) && $('org-tag')) { $('org-tag').value = tag; updatePreview(); }
+      renderList();
+      toast(`已为 ${r.updated || ids.length} 个文件设置分类「${tag}」`);
+    } catch (e) { toast(e.message, true); }
+  }
+  async function applyBatchName() {
+    const ids = orderedCheckedIDs();
+    const tpl = ($('batch-name-input') ? $('batch-name-input').value : '').trim();
+    if (!ids.length) { toast('请先勾选文件'); return; }
+    if (!tpl) { toast('请先输入要批量设置的名字'); return; }
+    const names = computeBatchNames(tpl, ids);
+    try {
+      const r = await api('/api/media/batch', { method: 'POST', body: { ids, action: 'name', names } });
+      const byId = new Map(ids.map((id, k) => [id, names[k]]));
+      for (const it of state.items) if (byId.has(it.id)) it.title = byId.get(it.id);
+      if (state.current && byId.has(state.current.id) && $('org-name')) { $('org-name').value = byId.get(state.current.id); updatePreview(); }
+      renderList();
+      updateBatchNamePreview();
+      toast(`已为 ${r.updated || ids.length} 个文件批量修改名字`);
+    } catch (e) { toast(e.message, true); }
   }
   function setSelectMode(on) {
     state.selectMode = !!on;
@@ -345,7 +406,7 @@
     clearTimeout(state.orgMetaTimer);
     if (!item) return Promise.resolve(null);
     return api('/api/media/' + item.id + '/org-meta', { method: 'POST', body: orgMetaBody(item) })
-      .then((res) => { item.org_tag = res.org_tag; item.title = res.title; return res; })
+      .then((res) => { item.org_tag = res.org_tag; item.title = res.title; renderList(); return res; })
       .catch((e) => { toast(e.message, true); return null; });
   }
   function saveOrgMetaNow(btn) {
@@ -381,6 +442,14 @@
     $('sort-select').onchange = () => { const p = $('sort-select').value.split(':'); state.sort = p[0]; state.order = p[1]; savePrefs(); loadBrowse(true).catch(() => {}); };
     if ($('select-mode-btn')) $('select-mode-btn').onclick = () => setSelectMode(!state.selectMode);
     if ($('batch-exit')) $('batch-exit').onclick = () => setSelectMode(false);
+    if ($('batch-tag-apply')) $('batch-tag-apply').onclick = applyBatchTag;
+    if ($('batch-name-apply')) $('batch-name-apply').onclick = applyBatchName;
+    if ($('batch-tag-input')) $('batch-tag-input').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); applyBatchTag(); } };
+    if ($('batch-name-input')) {
+      $('batch-name-input').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); applyBatchName(); } };
+      $('batch-name-input').oninput = updateBatchNamePreview;
+    }
+    if ($('batch-name-seq')) $('batch-name-seq').onchange = updateBatchNamePreview;
     if ($('check-all')) $('check-all').onchange = () => { for (const i of state.items) { if ($('check-all').checked) state.checked.add(i.id); else state.checked.delete(i.id); } renderList(); updateBatchBar(); };
     $('batch-clear').onclick = () => { state.checked.clear(); renderList(); updateBatchBar(); };
     document.querySelectorAll('[data-batch]').forEach(b => b.onclick = async () => {

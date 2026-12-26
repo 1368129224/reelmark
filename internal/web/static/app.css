@@ -98,3 +98,14 @@
 .batch-select-all{display:inline-flex;align-items:center;gap:.3rem;font-size:.86rem}
 .batch-bar-top .batch-select-all{flex:1}
 .batch-bar-top #batch-clear{background:none;border:0}
+.batch-meta-edit{margin-top:.45rem;padding-top:.45rem;border-top:1px dashed var(--border,#2d333b);display:grid;gap:.35rem}
+.batch-meta-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;align-items:center;gap:.4rem}
+.batch-meta-row:first-child{grid-template-columns:auto minmax(0,1fr) auto}
+.batch-meta-label{font-size:.82rem;white-space:nowrap}
+.batch-meta-row input[type=text]{width:100%;min-width:0;padding:.28rem .5rem;font-size:.85rem}
+.batch-seq-label{display:inline-flex;align-items:center;gap:.2rem;font-size:.78rem;white-space:nowrap}
+.batch-seq-label input{margin:0}
+.batch-name-preview{font-size:.76rem;min-height:0}
+.batch-name-preview:empty{display:none}
+.tag.cat-tag{color:var(--accent);background:var(--accent-soft);border-color:transparent;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.tag.saved-name-tag{color:var(--text);border-style:dashed;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
