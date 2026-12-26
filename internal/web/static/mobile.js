@@ -112,11 +112,13 @@
         meta,
         it.rating ? el('span', { class: 'm-stars-label', text: `★${it.rating}` }) : el('span', { class: 'muted', text: '未评分' }),
       ]);
+      const isCur = !!current && current.id === it.id;
       box.appendChild(el('button', {
-        type: 'button', class: `m-item${current && current.id === it.id ? ' active' : ''}`, onclick: () => select(it),
+        type: 'button', class: `m-item${isCur ? ' active' : ''}`, 'data-id': it.id,
+        onclick: () => { if (isCur) toggleMobilePlay(); else select(it, true); },
       }, [
         el('div', { class: 'm-item-main' }, [el('div', { class: 'm-item-title', text: it.name }), sub]),
-        el('span', { class: 'm-chev muted', text: '›' }),
+        el('span', { class: 'm-chev muted', text: isCur ? '▶' : '›' }),
       ]));
     }
     if (!dirs.length && !items.length) box.appendChild(el('div', { class: 'm-empty', text: query || filter ? '没有匹配的文件' : '这里暂时没有文件' }));
@@ -125,8 +127,9 @@
   // Player sheet
   function relDirOf(rel) { const s = rel || '', i = s.lastIndexOf('/'); return i >= 0 ? s.slice(0, i) : ''; }
 
-  function select(it) {
+  function select(it, autoplay = true) {
     if (it.kind !== 'video' && it.kind !== 'audio') { toast('此格式不能内嵌播放'); return; }
+    const wantPlay = autoplay !== false;
     const prev = current;
     const prevTagVal = $('m-tag').value.trim(), prevNameVal = $('m-name-input').value.trim();
     const pendingEdit = !!orgMetaTimer;
@@ -140,6 +143,7 @@
     active.hidden = false; $('m-play-error').hidden = true;
     active.src = `${base}/api/media/${it.id}/stream`;
     active.load();
+    if (wantPlay) startMobilePlay();
     active.ontimeupdate = () => { const now = Date.now(); if (now - (it._last || 0) > 5000) { it._last = now; sendProg(false, true).catch(() => {}); } };
     active.onplaying = () => sendProg(false, true).catch(() => {});
     active.onpause = () => sendProg(false, false).catch(() => {});
@@ -147,12 +151,13 @@
     active.onloadedmetadata = () => {
       api(`/api/media/${it.id}/duration`, { method: 'POST', body: { duration: active.duration || 0, width: active.videoWidth || 0, height: active.videoHeight || 0 } }).catch(() => {});
       if (it.position > 0 && it.position < active.duration - 5) active.currentTime = it.position;
-      else if (active === $('m-video') && active.currentTime === 0) active.currentTime = 0.05; // force first-frame preview while paused
-      fitMobileVideo(); updateMobileBigPlay();
+      else if (!wantPlay && active === $('m-video') && active.currentTime === 0) active.currentTime = 0.05; // paused preview: decode the first frame
+      fitMobileVideo(); updateMobilePlayState();
+      if (wantPlay && active.paused) startMobilePlay(); // retry after the resume seek so play() is not aborted
     };
     $('m-video').style.width = ''; $('m-video').style.height = '';
     active.onerror = () => { $('m-play-error').hidden = false; $('m-download').href = `${base}/api/media/${it.id}/stream?download=1`; };
-    updateMobileBigPlay();
+    updateMobilePlayState();
 
     $('m-now-title').textContent = it.name;
     $('m-seen').disabled = false; $('m-delete').disabled = false; $('m-organize').disabled = false;
@@ -169,6 +174,25 @@
     setTimeout(fitMobileVideo, 50);
   }
 
+  function startMobilePlay() {
+    if (!active || !active.play) return;
+    const p = active.play();
+    if (p && typeof p.catch === 'function') p.catch(() => updateMobilePlayState());
+  }
+  function toggleMobilePlay() {
+    if (!active) return;
+    if (active.paused) startMobilePlay(); else active.pause();
+  }
+  function updateMobilePlayState() {
+    const playing = !!current && !!active && !active.paused && !active.ended;
+    for (const node of document.querySelectorAll('#m-list .m-item')) {
+      const isCur = !!current && String(current.id) === node.dataset.id;
+      node.classList.toggle('playing', isCur && playing);
+      const chev = node.querySelector('.m-chev');
+      if (chev) chev.textContent = isCur ? (playing ? '⏸' : '▶') : '›';
+    }
+    updateMobileBigPlay();
+  }
   function updateMobileBigPlay() {
     const btn = $('m-big-play');
     if (!btn) return;
@@ -193,13 +217,14 @@
     $('m-video').pause(); $('m-audio').pause();
     current = null;
     $('m-player-modal').hidden = true;
+    updateMobilePlayState();
     $('m-seen').disabled = true; $('m-delete').disabled = true; $('m-organize').disabled = true;
     renderStars(); renderList();
     loadList().catch(() => {});
   }
   $('m-close-player').onclick = closePlayer;
-  $('m-big-play').onclick = () => { if (active && current) active.play().catch(() => {}); };
-  for (const ev of ['play', 'pause', 'ended']) $('m-video').addEventListener(ev, updateMobileBigPlay);
+  $('m-big-play').onclick = () => { if (current) startMobilePlay(); };
+  for (const ev of ['play', 'pause', 'ended']) for (const id of ['m-video', 'm-audio']) $(id).addEventListener(ev, updateMobilePlayState);
   $('m-player-modal').addEventListener('pointerdown', (e) => { if (e.target === $('m-player-modal')) closePlayer(); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('m-player-modal').hidden) closePlayer(); });
   $('m-prev').onclick = () => stepItem(-1);

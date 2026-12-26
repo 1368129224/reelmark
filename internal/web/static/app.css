@@ -122,3 +122,18 @@
 .m-big-play{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:4;padding:.6rem 1.2rem!important;font-size:.98rem;border-radius:999px!important;box-shadow:0 6px 24px #0009}
 .m-big-play[hidden]{display:none}
 .m-player{position:relative}
+
+/* Row play control + multi-select affordances */
+.row-actions{display:flex;align-items:center;justify-content:flex-end;gap:.3rem}
+.play-ind{width:26px;height:26px;padding:0;border-radius:50%;background:transparent!important;border:1px solid var(--border)!important;color:var(--muted)!important;font-size:.68rem;line-height:1;display:grid;place-items:center;flex:0 0 auto}
+.play-ind:hover{color:var(--accent)!important;border-color:var(--accent)!important;background:var(--accent-soft)!important}
+.workspace:not(.select-mode) .file-row.file-item .play-ind{opacity:0;transition:opacity .12s}
+.workspace:not(.select-mode) .file-row.file-item:hover .play-ind,.workspace:not(.select-mode) .file-row.file-item.active .play-ind{opacity:1}
+.workspace:not(.select-mode) .file-row.file-item.active .play-ind{color:var(--accent)!important;border-color:var(--accent)!important}
+.workspace.select-mode .file-row .play-ind{display:none}
+.file-row.file-item.playing .file-title{color:var(--accent);font-weight:600}
+.file-row.picked{box-shadow:inset 3px 0 0 var(--accent)}
+.file-row.kbd-focus{outline:2px solid var(--accent);outline-offset:-2px}
+.workspace.select-mode .batch-bar{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent-soft)}
+.batch-hint{font-size:.75rem;flex-basis:100%}
+.m-item.playing .m-item-title{color:var(--accent)}

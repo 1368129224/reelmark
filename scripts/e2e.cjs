@@ -77,13 +77,24 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
       await page.selectOption('#org-target', 'lib');
       await page.click('.file-row[data-id]:has-text("原片A")');
       await page.waitForSelector('#video-player:not([hidden])');
-      // Single click previews paused (no accidental playback); double click plays.
-      await page.waitForSelector('#big-play:not([hidden])');
-      assert(await page.evaluate(() => document.getElementById('video-player').paused), 'single click must preview paused without autoplay');
-      await page.locator('.file-row[data-id]:has-text("原片A")').dblclick();
-      await page.waitForFunction(() => !document.getElementById('video-player').paused, null, { timeout: 5000 });
+      // Single click switches to the video and playback starts automatically.
+      await page.waitForFunction(() => !document.getElementById('video-player').paused, null, { timeout: 8000 });
       await page.waitForFunction(() => document.getElementById('big-play').hidden, null, { timeout: 5000 });
+      await page.waitForFunction(() => { const r = document.querySelector('.file-row.active'); return !!r && r.classList.contains('playing') && !!r.querySelector('.play-ind'); }, null, { timeout: 5000 });
+      // Clicking the current row pauses, clicking again resumes.
+      await page.waitForTimeout(700);
+      await page.click('.file-row[data-id]:has-text("原片A")');
+      await page.waitForFunction(() => document.getElementById('video-player').paused, null, { timeout: 5000 });
+      await page.waitForTimeout(700);
+      await page.click('.file-row[data-id]:has-text("原片A")');
+      await page.waitForFunction(() => !document.getElementById('video-player').paused, null, { timeout: 5000 });
+      // The row play button plays another file directly.
+      await page.waitForTimeout(700);
+      await page.locator('.file-row.file-item').nth(1).locator('.play-ind').click();
+      await page.waitForFunction(() => !document.getElementById('video-player').paused && RM.state.current.name !== '原片A.mp4', null, { timeout: 8000 });
       await page.evaluate(() => document.getElementById('video-player').pause());
+      await page.click('.file-row[data-id]:has-text("原片A")');
+      await page.waitForFunction(() => RM.state.current.name.includes('原片A'), null, { timeout: 5000 });
       await page.fill('#org-tag', '服务端分类');
       await page.fill('#org-name', '服务端名称');
       assert(await page.evaluate(() => document.querySelectorAll('#player-stars').length === 0 && document.querySelectorAll('.organize-strip .stars').length === 1 && document.querySelectorAll('.player-tools .stars').length === 0), 'duplicate star widgets in workspace');
@@ -114,6 +125,23 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
       await page.locator('.file-row.file-item').nth(1).locator('.file-title').click();
       await page.waitForFunction(() => document.getElementById('batch-count').textContent.includes('2'));
       assert(await page.evaluate((n) => RM.state.current && RM.state.current.name === n, curBefore), 'row click in select mode must not change current file');
+      // Keyboard cursor: ↑↓ move a focus ring without switching the playing file, Space toggles.
+      await page.click('#batch-clear');
+      await page.locator('.file-row.file-item').first().locator('.file-title').click();
+      await page.keyboard.press('ArrowDown');
+      await page.waitForFunction(() => {
+        const rows = [...document.querySelectorAll('#file-list .file-row.file-item')];
+        return rows.length > 1 && rows[1].classList.contains('kbd-focus');
+      }, null, { timeout: 5000 });
+      await page.click('#batch-clear'); // keep the cursor, drop the selection
+      await page.keyboard.press(' ');
+      await page.waitForFunction(() => document.getElementById('batch-count').textContent.includes('1'));
+      assert(await page.evaluate((n) => RM.state.current && RM.state.current.name === n, curBefore), 'arrow keys in select mode must not switch the playing file');
+      // Invert selects every row on the current page.
+      await page.click('#batch-clear');
+      await page.click('#batch-invert');
+      const pageCount = await page.evaluate(() => RM.state.items.length);
+      await page.waitForFunction((n) => document.getElementById('batch-count').textContent.includes(String(n)), pageCount);
       // Shift+click selects a contiguous range.
       await page.click('#batch-clear');
       await page.locator('.file-row input[type=checkbox]').nth(0).check();
@@ -342,11 +370,8 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
       await page.waitForSelector('.m-item:has-text("手机测试片")');
       await page.click('.m-item:has-text("手机测试片")');
       await page.waitForSelector('#m-player-modal:not([hidden]) #m-video:not([hidden])');
-      // Mobile opens the player sheet paused (no surprise playback) with an explicit play button.
-      await page.waitForSelector('#m-big-play:not([hidden])');
-      assert(await page.evaluate(() => document.getElementById('m-video').paused), 'mobile player must open paused');
-      await page.click('#m-big-play');
-      await page.waitForFunction(() => !document.getElementById('m-video').paused, null, { timeout: 5000 });
+      // Mobile: switching to a video opens the sheet and starts playback automatically.
+      await page.waitForFunction(() => !document.getElementById('m-video').paused, null, { timeout: 8000 });
       await page.waitForFunction(() => document.getElementById('m-big-play').hidden, null, { timeout: 5000 });
       await page.evaluate(() => document.getElementById('m-video').pause());
       await page.locator('#m-stars .star-btn').nth(3).click();

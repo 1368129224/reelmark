@@ -6,7 +6,7 @@
   const state = {
     sources: [], targets: [], items: [], dirs: [], source: localStorage.getItem('rm.source') || '',
     dir: '', q: '', filter: '', sort: 'name', order: 'asc', page: 1, pageSize: 200, total: 0,
-    current: null, checked: new Set(), lastProgressSent: 0, scanning: false, orgMetaTimer: null, selectMode: false, lastCheckedId: null,
+    current: null, checked: new Set(), lastProgressSent: 0, scanning: false, orgMetaTimer: null, selectMode: false, lastCheckedId: null, focusIdx: -1,
   };
   const prefs = JSON.parse(localStorage.getItem('rm.prefs') || '{}');
   if (prefs.sort) { state.sort = prefs.sort; state.order = prefs.order || 'asc'; }
@@ -164,7 +164,10 @@
       ]));
     }
     if (!state.items.length && !state.dirs.length) box.appendChild(el('div', { class: 'empty-stage', text: state.source ? '目录为空' : '尚未配置源路径，请到「设置」添加' }));
+    if (state.focusIdx >= state.items.length) state.focusIdx = state.items.length ? state.items.length - 1 : -1;
+    let rowIdx = -1;
     for (const item of state.items) {
+      rowIdx++;
       const cb = el('input', { type: 'checkbox', 'aria-label': '选择 ' + item.name, checked: state.checked.has(item.id) });
       cb.addEventListener('click', (e) => { e.stopPropagation(); toggleChecked(item, e.shiftKey, cb.checked); });
       const sub = el('div', { class: 'file-sub' }, [
@@ -180,12 +183,22 @@
       if (item.organized) sub.appendChild(el('span', { class: 'tag', text: '已整理' }));
       if (item.status === 'missing') sub.appendChild(el('span', { class: 'tag warn', text: '缺失' }));
       tag.onclick = (e) => { e.stopPropagation(); toggleWatched(item); };
+      // Explicit play/pause control: never required, but removes any guesswork about what a click does.
+      const playBtn = el('button', { type: 'button', class: 'play-ind', text: '▶', title: '播放此文件', 'aria-label': '播放 ' + item.name });
+      playBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (isDragGesture(e)) return;
+        if (state.current && state.current.id === item.id) togglePlay(); else selectMedia(item, true);
+      });
       const kids = [
         cb,
         el('div', { class: 'file-main' }, [el('div', { class: 'file-title', text: item.name, title: item.rel_path }), sub]),
-        el('div', { class: 'row-actions' }, [starsNode(item.rating, (s) => rateItem(item, s))]),
+        el('div', { class: 'row-actions' }, [playBtn, starsNode(item.rating, (s) => rateItem(item, s))]),
       ];
-      const cls = 'file-row file-item' + (state.current && state.current.id === item.id ? ' active' : '') + (state.checked.has(item.id) ? ' picked' : '');
+      const cls = 'file-row file-item'
+        + (state.current && state.current.id === item.id ? ' active' : '')
+        + (state.checked.has(item.id) ? ' picked' : '')
+        + (state.selectMode && state.focusIdx === rowIdx ? ' kbd-focus' : '');
       const row = el('div', {
         class: cls, role: 'listitem', 'data-id': item.id,
         onclick: (e) => onRowClick(item, e),
@@ -193,6 +206,7 @@
       }, kids);
       box.appendChild(row);
     }
+    updateRowPlayState();
     $('prev-page').disabled = state.page <= 1;
     $('next-page').disabled = state.page * state.pageSize >= state.total;
     $('page-info').textContent = state.page + ' 页';
@@ -223,17 +237,69 @@
       state.checked.delete(item.id);
     }
     state.lastCheckedId = item.id;
+    const fi = state.items.findIndex(i => i.id === item.id);
+    if (fi >= 0) state.focusIdx = fi;
     renderList(); updateBatchBar();
   }
   function onRowClick(item, e) {
     if (isDragGesture(e)) return;
     if (state.selectMode) { toggleChecked(item, e.shiftKey); return; }
-    selectMedia(item, false);
+    // The 2nd click of a double-click must not pause what the 1st click just started.
+    if (e.detail > 1) return;
+    if (state.current && state.current.id === item.id) { togglePlay(); return; }
+    selectMedia(item, true); // switching to another video always starts playback
   }
   function onRowDblClick(item) {
-    if (state.selectMode) { selectMedia(item, true); return; }
-    if (state.current && state.current.id === item.id) activePlayer.play().catch(() => {});
-    else selectMedia(item, true);
+    if (state.selectMode) selectMedia(item, true); // in multi-select mode a double-click still plays the file
+  }
+  function startPlayback() {
+    if (!activePlayer || !activePlayer.play) return;
+    const p = activePlayer.play();
+    if (p && typeof p.catch === 'function') p.catch(() => { updateBigPlay(); updateRowPlayState(); });
+  }
+  function togglePlay() {
+    if (!state.current || !activePlayer) return;
+    if (activePlayer.paused) startPlayback(); else activePlayer.pause();
+  }
+  function updateRowPlayState() {
+    const curId = state.current ? String(state.current.id) : '';
+    const playing = !!state.current && !!activePlayer && !activePlayer.paused && !activePlayer.ended;
+    for (const row of document.querySelectorAll('#file-list .file-row.file-item')) {
+      const isCur = !!curId && row.dataset.id === curId;
+      row.classList.toggle('playing', isCur && playing);
+      const btn = row.querySelector('.play-ind');
+      if (btn) { btn.textContent = isCur && playing ? '⏸' : '▶'; btn.title = isCur ? (playing ? '暂停' : '继续播放') : '播放此文件'; }
+    }
+  }
+  // Multi-select keyboard cursor: ↑↓/jk move, Space/Enter toggle, Shift extends the selection.
+  function moveFocus(delta, extend) {
+    if (!state.items.length) return;
+    let idx = state.focusIdx;
+    if (idx < 0 || idx >= state.items.length) {
+      const cur = state.current ? state.items.findIndex(i => i.id === state.current.id) : -1;
+      idx = cur >= 0 ? cur : 0;
+    }
+    idx = Math.min(state.items.length - 1, Math.max(0, idx + delta));
+    state.focusIdx = idx;
+    if (extend) {
+      const a = state.lastCheckedId != null ? state.items.findIndex(i => i.id === state.lastCheckedId) : -1;
+      if (a >= 0) { for (let k = Math.min(a, idx); k <= Math.max(a, idx); k++) state.checked.add(state.items[k].id); }
+      else state.checked.add(state.items[idx].id);
+      state.lastCheckedId = state.items[idx].id;
+    }
+    renderList(); updateBatchBar();
+    const row = document.querySelector('#file-list .file-row.kbd-focus');
+    if (row && row.scrollIntoView) row.scrollIntoView({ block: 'nearest' });
+  }
+  function toggleFocusRow(shift) { const it = state.items[state.focusIdx]; if (it) toggleChecked(it, shift); }
+  function toggleAllPage() {
+    const all = state.items.length > 0 && state.items.every(i => state.checked.has(i.id));
+    for (const i of state.items) { if (all) state.checked.delete(i.id); else state.checked.add(i.id); }
+    renderList(); updateBatchBar();
+  }
+  function invertSelection() {
+    for (const i of state.items) { if (state.checked.has(i.id)) state.checked.delete(i.id); else state.checked.add(i.id); }
+    renderList(); updateBatchBar();
   }
 
   function updateBigPlay() {
@@ -255,6 +321,7 @@
     if (!b) return;
     b.hidden = !state.selectMode;
     if ($('batch-count')) $('batch-count').textContent = '已选 ' + state.checked.size + ' 个';
+    if ($('batch-hint')) $('batch-hint').textContent = state.checked.size ? 'Shift+点击 / Shift+↑↓ 可连选一段' : '单击行勾选 · Shift 连选 · ↑↓ 移动 · 空格勾选 · Esc 退出';
     for (const btn of b.querySelectorAll('[data-batch], #batch-organize, #batch-delete, #batch-stars, #batch-tag-apply, #batch-name-apply')) btn.disabled = state.checked.size === 0;
     updateCheckAll();
     updateBatchNamePreview();
@@ -317,7 +384,11 @@
   }
   function setSelectMode(on) {
     state.selectMode = !!on;
-    if (!state.selectMode) { state.checked.clear(); state.lastCheckedId = null; }
+    if (!state.selectMode) { state.checked.clear(); state.lastCheckedId = null; state.focusIdx = -1; }
+    else {
+      const cur = state.current ? state.items.findIndex(i => i.id === state.current.id) : -1;
+      state.focusIdx = cur >= 0 ? cur : (state.items.length ? 0 : -1);
+    }
     const ws = $('workspace'); if (ws) ws.classList.toggle('select-mode', state.selectMode);
     const btn = $('select-mode-btn');
     if (btn) { btn.textContent = state.selectMode ? '退出多选' : '多选'; btn.classList.toggle('active', state.selectMode); btn.setAttribute('aria-pressed', String(state.selectMode)); }
@@ -367,6 +438,7 @@
   function selectMedia(item, autoplay = true) {
     if (!item || item.kind !== 'video' && item.kind !== 'audio') { toast('该文件类型不能内嵌播放'); return; }
     if (item.status === 'missing') { toast('源文件缺失，请重新扫描或检查挂载', true); return; }
+    const wantPlay = autoplay !== false;
     // Capture previous values before switching; flush any pending debounced edit for the old file.
     const prevItem = state.current;
     const prevTagVal = $('org-tag') ? $('org-tag').value.trim() : '', prevNameVal = $('org-name') ? $('org-name').value.trim() : '';
@@ -387,22 +459,23 @@
     activePlayer.src = base + '/api/media/' + item.id + '/stream';
     activePlayer.load();
     activePlayer.dataset.started = '0';
-    updateResInfo(); updateBigPlay();
+    updateResInfo(); updateBigPlay(); updateRowPlayState();
     activePlayer.onloadedmetadata = () => {
       if (activePlayer.tagName === 'VIDEO' && activePlayer.src.indexOf('variant=') === -1 && activePlayer.videoWidth) {
         item._nativeW = activePlayer.videoWidth; item._nativeH = activePlayer.videoHeight;
       }
       api('/api/media/' + item.id + '/duration', { method: 'POST', body: { duration: activePlayer.duration || 0, width: activePlayer.videoWidth || 0, height: activePlayer.videoHeight || 0 } }).catch(() => {});
       if (item.position > 0 && activePlayer.duration && item.position < activePlayer.duration - 5) activePlayer.currentTime = item.position;
-      else if (activePlayer.tagName === 'VIDEO' && activePlayer.currentTime === 0) activePlayer.currentTime = 0.05; // force first-frame preview while paused
-      updateVideoFit(); updateResInfo(); updateBigPlay();
+      else if (!wantPlay && activePlayer.tagName === 'VIDEO' && activePlayer.currentTime === 0) activePlayer.currentTime = 0.05; // paused preview: decode the first frame
+      updateVideoFit(); updateResInfo(); updateBigPlay(); updateRowPlayState();
+      if (wantPlay && activePlayer.paused) startPlayback(); // retry after the resume seek so play() is not aborted
     };
-    activePlayer.onplaying = () => { activePlayer.dataset.started = '1'; sendProgress(item, activePlayer, true); updateBigPlay(); };
+    activePlayer.onplaying = () => { activePlayer.dataset.started = '1'; sendProgress(item, activePlayer, true); updateBigPlay(); updateRowPlayState(); };
     activePlayer.ontimeupdate = () => { const now = Date.now(); if (now - state.lastProgressSent > 5000) { state.lastProgressSent = now; sendProgress(item, activePlayer, false); } };
-    activePlayer.onpause = () => { if (activePlayer.dataset.mediaId) sendProgress(item, activePlayer, false, true); updateBigPlay(); };
-    activePlayer.onended = () => { sendProgress(item, activePlayer, true, true); updateBigPlay(); };
+    activePlayer.onpause = () => { if (activePlayer.dataset.mediaId) sendProgress(item, activePlayer, false, true); updateBigPlay(); updateRowPlayState(); };
+    activePlayer.onended = () => { sendProgress(item, activePlayer, true, true); updateBigPlay(); updateRowPlayState(); };
     activePlayer.onerror = () => { if (activePlayer.dataset.mediaId && activePlayer.src) $('decode-error').hidden = false; };
-    if (autoplay) activePlayer.play().catch(() => {});
+    if (wantPlay) startPlayback();
     $('now-name').textContent = item.name;
     $('now-meta').textContent = item.rel_path + ' · ' + fmtSize(item.size);
     $('stage-download').href = base + '/api/media/' + item.id + '/stream?download=1';
@@ -501,6 +574,7 @@
     if ($('batch-name-seq')) $('batch-name-seq').onchange = updateBatchNamePreview;
     if ($('check-all')) $('check-all').onchange = () => { for (const i of state.items) { if ($('check-all').checked) state.checked.add(i.id); else state.checked.delete(i.id); } renderList(); updateBatchBar(); };
     $('batch-clear').onclick = () => { state.checked.clear(); renderList(); updateBatchBar(); };
+    if ($('batch-invert')) $('batch-invert').onclick = invertSelection;
     document.querySelectorAll('[data-batch]').forEach(b => b.onclick = async () => {
       try { await api('/api/media/batch', { method: 'POST', body: { ids: [...state.checked], action: 'watched', watched: b.dataset.batch === 'seen' } }); await loadSources(); await loadBrowse(); } catch (e) { toast(e.message, true); }
     });
@@ -594,7 +668,18 @@
     document.addEventListener('keydown', e => {
       const tag = (e.target.tagName || '').toLowerCase();
       if ((tag === 'input' && e.target.type !== 'checkbox') || tag === 'select' || tag === 'textarea') { if (e.key === 'Escape') e.target.blur(); return; }
+      if (state.selectMode) {
+        if (e.key === 'Escape') { e.preventDefault(); setSelectMode(false); return; }
+        if (e.key === 'ArrowDown' || e.key === 'j') { e.preventDefault(); moveFocus(1, e.shiftKey); return; }
+        if (e.key === 'ArrowUp' || e.key === 'k') { e.preventDefault(); moveFocus(-1, e.shiftKey); return; }
+        if (e.key === ' ' || e.key === 'Enter') {
+          if (tag === 'input' && e.target.type === 'checkbox') return; // let the browser toggle the focused checkbox
+          e.preventDefault(); toggleFocusRow(e.shiftKey); return;
+        }
+        if ((e.key === 'a' || e.key === 'A') && (e.ctrlKey || e.metaKey)) { e.preventDefault(); toggleAllPage(); return; }
+      }
       if (e.key === 'Escape' && state.selectMode) { e.preventDefault(); setSelectMode(false); return; }
+      if (e.key === 'm' || e.key === 'M') { e.preventDefault(); setSelectMode(!state.selectMode); return; }
       if (e.key === '/') { e.preventDefault(); $('search-input').focus(); }
       else if (e.key === 'ArrowDown' || e.key === 'j') { e.preventDefault(); moveRelative(1); }
       else if (e.key === 'ArrowUp' || e.key === 'k') { e.preventDefault(); moveRelative(-1); }
@@ -661,7 +746,7 @@
       toast('已删除 ' + item.name);
       activePlayer.pause(); activePlayer.removeAttribute('src'); activePlayer.hidden = true; activePlayer.dataset.mediaId = '';
       $('empty-stage').hidden = false; state.current = null; state.checked.delete(item.id);
-      await loadBrowse(); if (state.items.length) selectMedia(state.items[0], false);
+      await loadBrowse(); if (state.items.length) selectMedia(state.items[0], true);
     } catch (e) { toast(e.message, true); }
   }
   async function deleteBatchFromWorkspace() {
