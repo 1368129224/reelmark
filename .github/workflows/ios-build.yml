@@ -1,0 +1,75 @@
+name: Build iOS Unsigned IPA
+
+on:
+  push:
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ios-build.yml'
+  pull_request:
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ios-build.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-unsigned-ipa:
+    name: Build Unsigned IPA (LiveContainer)
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Xcode environment
+        run: |
+          xcode-select -p
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Build unsigned Release app (arm64 iphoneos)
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project Reelmark.xcodeproj \
+            -scheme Reelmark \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            clean build
+
+      - name: Package unsigned IPA
+        working-directory: ios
+        run: |
+          APP_PATH="build/Build/Products/Release-iphoneos/Reelmark.app"
+          test -d "$APP_PATH"
+          rm -rf dist Reelmark-unsigned.ipa
+          mkdir -p dist/Payload
+          cp -R "$APP_PATH" dist/Payload/
+          rm -rf dist/Payload/Reelmark.app/_CodeSignature
+          (cd dist && zip -qry ../Reelmark-unsigned.ipa Payload)
+          ls -lh Reelmark-unsigned.ipa
+          shasum -a 256 Reelmark-unsigned.ipa
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Reelmark-unsigned-ipa
+          path: ios/Reelmark-unsigned.ipa
+          retention-days: 30
