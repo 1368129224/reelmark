@@ -134,6 +134,33 @@ make vet
 PLAYWRIGHT_PATH=/path/to/playwright node scripts/e2e.cjs
 ```
 
+## 移动客户端（Android & iOS / LiveContainer）
+
+- **Android 客户端**：见 [android/README.md](android/README.md)
+- **iOS 原生客户端**：见 [ios/README.md](ios/README.md)（与 Android 功能一致，通过 GitHub Actions 自动编译未签名 IPA）
+
+### LiveContainer 软件源（自动获取最新 IPA）
+
+每次 `main` 分支的 iOS 构建完成后，GitHub Actions 会自动更新最新未签名 IPA 与 AltStore / LiveContainer 软件源清单（`source.json`）：
+
+- **LiveContainer 源地址**：
+
+  ```text
+  https://github.com/1368129224/reelmark/releases/download/ios-latest/source.json
+  ```
+
+- **最新未签名 IPA 直链**：
+
+  ```text
+  https://github.com/1368129224/reelmark/releases/download/ios-latest/Reelmark-unsigned.ipa
+  ```
+
+**安装步骤（LiveContainer）**：
+
+1. 打开 **LiveContainer** → `Apps` 页面点击左上角 **`+`** → 进入 **Sources（软件源）**。
+2. 添加上方 **LiveContainer 源地址**（`source.json`）。
+3. 在源中找到 **Reelmark** 点击安装；后续每次代码更新自动构建后，可直接在软件源内一键更新最新版本。
+
 ## 文档
 
 | 文档 | 内容 |

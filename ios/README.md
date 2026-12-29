@@ -24,9 +24,31 @@
   - 连接信息、客户端偏好（自动切下一条 / 单视频循环）、Token 续期 30 天、退出登录
   - 服务端播放与整理配置热生效保存
 
-## 构建未签名 IPA（LiveContainer 安装）
+## LiveContainer 软件源（推荐，自动获取最新 IPA）
 
-GitHub Actions 工作流 `.github/workflows/ios-build.yml` 会在推送 `ios/` 变更或手动触发时自动在 macOS Runner 上编译出未签名的 `Reelmark-unsigned.ipa` 并上传为 Artifact。
+每次 `main` 分支更新 `ios/` 或手动触发 `.github/workflows/ios-build.yml` 时，GitHub Actions 会自动编译最新未签名 `Reelmark-unsigned.ipa`，并同步更新 `ios-latest` Release 中的 `source.json` 与 IPA 资产（版本号按构建序号自动递增，方便 LiveContainer 检测更新）：
+
+- **LiveContainer / AltStore 源地址**：
+
+  ```text
+  https://github.com/1368129224/reelmark/releases/download/ios-latest/source.json
+  ```
+
+- **最新未签名 IPA 直链**：
+
+  ```text
+  https://github.com/1368129224/reelmark/releases/download/ios-latest/Reelmark-unsigned.ipa
+  ```
+
+### 在 LiveContainer 中添加源
+
+1. 打开 **LiveContainer** → `Apps` 页点击左上角 **`+`** → **Sources（软件源）**。
+2. 点击添加并粘贴上方 `source.json` 地址。
+3. 在源列表中点击 **Reelmark** 安装，后续有新构建时可直接一键升级。
+
+## 构建未签名 IPA（手动 / 本地）
+
+GitHub Actions 工作流 `.github/workflows/ios-build.yml` 除了发布到 `ios-latest` Release 外，也会将 `Reelmark-unsigned.ipa` 与 `source.json` 作为 Actions Artifact 上传（保留 30 天）。
 
 ### 本地 macOS 构建（可选）
 

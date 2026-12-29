@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-unsigned-ipa:
@@ -46,6 +46,7 @@ jobs:
         working-directory: ios
         run: |
           set -o pipefail
+          APP_VER="0.1.${GITHUB_RUN_NUMBER}"
           xcodebuild \
             -project Reelmark.xcodeproj \
             -scheme Reelmark \
@@ -53,6 +54,8 @@ jobs:
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build \
+            MARKETING_VERSION="$APP_VER" \
+            CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER}" \
             ARCHS=arm64 \
             ONLY_ACTIVE_ARCH=NO \
             CODE_SIGNING_ALLOWED=NO \
@@ -61,22 +64,61 @@ jobs:
             DEVELOPMENT_TEAM="" \
             clean build
 
-      - name: Package unsigned IPA
+      - name: Package unsigned IPA and LiveContainer source
         working-directory: ios
         run: |
           APP_PATH="build/Build/Products/Release-iphoneos/Reelmark.app"
+          APP_VER="0.1.${GITHUB_RUN_NUMBER}"
           test -d "$APP_PATH"
-          rm -rf dist Reelmark-unsigned.ipa
+          rm -rf dist Reelmark-unsigned.ipa source.json
           mkdir -p dist/Payload
           cp -R "$APP_PATH" dist/Payload/
           rm -rf dist/Payload/Reelmark.app/_CodeSignature
           (cd dist && zip -qry ../Reelmark-unsigned.ipa Payload)
-          ls -lh Reelmark-unsigned.ipa
+          python3 scripts/generate_source.py \
+            --repo "${GITHUB_REPOSITORY}" \
+            --tag "ios-latest" \
+            --version "$APP_VER" \
+            --build "${GITHUB_RUN_NUMBER}" \
+            --ipa "Reelmark-unsigned.ipa" \
+            --commit "${GITHUB_SHA}" \
+            --output "source.json"
+          ls -lh Reelmark-unsigned.ipa source.json
           shasum -a 256 Reelmark-unsigned.ipa
 
       - name: Upload unsigned IPA artifact
         uses: actions/upload-artifact@v4
         with:
           name: Reelmark-unsigned-ipa
-          path: ios/Reelmark-unsigned.ipa
+          path: |
+            ios/Reelmark-unsigned.ipa
+            ios/source.json
           retention-days: 30
+
+      - name: Publish latest IPA and LiveContainer source to Release
+        if: >-
+          github.event_name != 'pull_request' &&
+          github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="ios-latest"
+          APP_VER="0.1.${GITHUB_RUN_NUMBER}"
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          NOTES="自动构建最新版本 v${APP_VER} (commit ${SHORT_SHA})，适用于 LiveContainer。"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh api -X PATCH \
+              "repos/${GITHUB_REPOSITORY}/git/refs/tags/${TAG}" \
+              -f sha="${GITHUB_SHA}" -F force=true || true
+            gh release edit "$TAG" \
+              --title "Reelmark iOS Latest (v${APP_VER})" \
+              --notes "$NOTES"
+            gh release upload "$TAG" \
+              ios/Reelmark-unsigned.ipa ios/source.json --clobber
+          else
+            gh release create "$TAG" \
+              ios/Reelmark-unsigned.ipa ios/source.json \
+              --target "${GITHUB_SHA}" \
+              --title "Reelmark iOS Latest (v${APP_VER})" \
+              --notes "$NOTES"
+          fi
