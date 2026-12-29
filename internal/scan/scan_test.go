@@ -73,6 +73,60 @@ func TestScanPreservesRatingAndRecognisesRename(t *testing.T) {
 	_ = cfgPath
 }
 
+func TestSingleSourceScanPreservesOtherSources(t *testing.T) {
+	dir := t.TempDir()
+	src1 := filepath.Join(dir, "src1")
+	src2 := filepath.Join(dir, "src2")
+	src3 := filepath.Join(dir, "src3")
+	for _, p := range []string{src1, src2, src3} {
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(src1, "a.mp4"), []byte("video-a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src2, "b.mp4"), []byte("video-b"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(filepath.Join(dir, "data.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+
+	m := NewManager(db, nil)
+	sources := []config.Source{
+		{ID: "src1", Name: "源1", Path: src1, Enabled: true},
+		{ID: "src2", Name: "源2", Path: src2, Enabled: true},
+		{ID: "src3", Name: "源3(停用)", Path: src3, Enabled: false},
+	}
+
+	// Full scan first
+	if _, err := m.Trigger(sources, dir, "", config.ScanConfig{}, false); err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, m)
+
+	// Now trigger single-source scan for src2 only (same path as adding a new source in Settings)
+	if _, err := m.Trigger(sources, dir, "src2", config.ScanConfig{}, false); err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, m)
+
+	stats, err := db.SourceStats(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stats) != 3 {
+		t.Fatalf("expected all 3 sources preserved, got %d: %+v", len(stats), stats)
+	}
+	res1, err := db.Browse(context.Background(), store.BrowseParams{SourceID: "src1", KeepOrganized: true})
+	if err != nil || len(res1.Items) != 1 {
+		t.Fatalf("src1 media should be preserved after scanning src2, got %#v %v", res1, err)
+	}
+}
+
 func waitDone(t *testing.T, m *Manager) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)

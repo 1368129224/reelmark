@@ -86,15 +86,16 @@ func (m *Manager) Trigger(sources []config.Source, baseDir string, onlySource st
 	m.st = Status{Running: true, Source: onlySource, Phase: "starting", StartedAt: time.Now()}
 	sid := m.st.StartedAt.UnixNano()
 	m.mu.Unlock()
-	go m.run(selected, baseDir, opts, followSymlinks, sid)
+	allCopy := append([]config.Source(nil), sources...)
+	go m.run(allCopy, selected, baseDir, opts, followSymlinks, sid)
 	return sid, nil
 }
 
-func (m *Manager) run(sources []config.Source, baseDir string, opts config.ScanConfig, followSymlinks bool, sid int64) {
+func (m *Manager) run(allSources, selected []config.Source, baseDir string, opts config.ScanConfig, followSymlinks bool, sid int64) {
 	start := time.Now()
 	var allErr []string
-	_ = m.db.SyncSources(context.Background(), sources, baseDir)
-	for _, src := range sources {
+	_ = m.db.SyncSources(context.Background(), allSources, baseDir)
+	for _, src := range selected {
 		root := config.ResolvePath(filepath.Join(baseDir, "config.toml"), src.Path)
 		err := m.scanSource(context.Background(), src.ID, root, src.Exclude, opts.ExtraExt, followSymlinks, sid)
 		if err != nil {

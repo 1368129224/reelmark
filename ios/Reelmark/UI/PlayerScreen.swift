@@ -214,6 +214,18 @@ struct PlayerScreen: View {
                     .clipShape(Circle())
             }
 
+            if let codecHint = controller.videoCodecHint, controller.playbackError == nil {
+                Text(codecHint)
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(ReelTheme.star)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(Color.black.opacity(0.75))
+                    .cornerRadius(12)
+                    .padding(.horizontal, 32)
+            }
+
             if let errorMsg = controller.playbackError {
                 VStack(spacing: 10) {
                     Text(errorMsg)

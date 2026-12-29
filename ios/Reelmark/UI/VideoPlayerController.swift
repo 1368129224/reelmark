@@ -10,11 +10,13 @@ final class VideoPlayerController: ObservableObject {
     @Published var isPlaying: Bool = false
     @Published var isBuffering: Bool = true
     @Published var playbackError: String? = nil
+    @Published var videoCodecHint: String? = nil
     @Published var currentPositionSec: Double = 0.0
     @Published var durationSec: Double = 0.0
     @Published var liveResolution: String = ""
 
     var activeMediaId: Int64 = -1
+    private var activeMediaKind: String = "video"
     var loopEnabled: Bool = false
     var playbackSpeed: Float = 1.0 {
         didSet {
@@ -104,7 +106,9 @@ final class VideoPlayerController: ObservableObject {
         stopAndDetachItem()
 
         activeMediaId = item.id
+        activeMediaKind = item.kind
         playbackError = nil
+        videoCodecHint = nil
         isBuffering = true
         currentPositionSec = 0.0
         durationSec = max(0.0, item.duration)
@@ -211,22 +215,34 @@ final class VideoPlayerController: ObservableObject {
 
     private func extractVideoSizeAndReport(item: AVPlayerItem, durationSec: Double) {
         let mid = activeMediaId
+        let kind = activeMediaKind
         guard mid > 0, !hasReportedDurationForCurrent else { return }
         hasReportedDurationForCurrent = true
 
         Task {
             var width = 0
             var height = 0
-            if let tracks = try? await item.asset.loadTracks(withMediaType: .video),
-               let track = tracks.first
-            {
-                if let size = try? await track.load(.naturalSize),
-                   let transform = try? await track.load(.preferredTransform)
-                {
-                    let rect = CGRect(origin: .zero, size: size).applying(transform)
-                    width = Int(abs(rect.width).rounded())
-                    height = Int(abs(rect.height).rounded())
+            var hasPlayableVideo = false
+            if let tracks = try? await item.asset.loadTracks(withMediaType: .video) {
+                for track in tracks {
+                    if let playable = try? await track.load(.isPlayable), playable {
+                        hasPlayableVideo = true
+                        if width == 0,
+                           let size = try? await track.load(.naturalSize),
+                           let transform = try? await track.load(.preferredTransform)
+                        {
+                            let rect = CGRect(origin: .zero, size: size).applying(transform)
+                            width = Int(abs(rect.width).rounded())
+                            height = Int(abs(rect.height).rounded())
+                        }
+                    }
                 }
+            }
+            guard self.activeMediaId == mid else { return }
+            if kind == "video" && !hasPlayableVideo {
+                self.videoCodecHint = "该视频编码不受 iOS 原生硬解支持（仅音频可播）"
+            } else {
+                self.videoCodecHint = nil
             }
             if width > 0 && height > 0 {
                 self.liveResolution = "\(width)×\(height)"

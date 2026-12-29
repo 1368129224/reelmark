@@ -97,15 +97,22 @@ struct BrowseScreen: View {
                     }
                 }
             } label: {
-                HStack(spacing: 4) {
+                HStack(spacing: 6) {
+                    Image(systemName: "folder.fill")
+                        .font(.caption)
+                        .foregroundColor(ReelTheme.star)
                     Text(selectedSource.map { "\($0.name) (\($0.total))" } ?? "Reelmark")
-                        .font(.headline)
+                        .font(.subheadline.weight(.semibold))
                         .foregroundColor(ReelTheme.textPrimary)
                         .lineLimit(1)
                     Image(systemName: "chevron.down")
-                        .font(.caption.bold())
+                        .font(.caption2.bold())
                         .foregroundColor(ReelTheme.muted)
                 }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(ReelTheme.surfaceVariant)
+                .clipShape(Capsule())
             }
 
             Spacer()

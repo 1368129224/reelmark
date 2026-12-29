@@ -45,13 +45,16 @@ final class ReelmarkClient {
     }
 
     func streamUrl(mediaId: Int64) -> URL? {
-        URL(string: "\(normalizedBaseUrl)/api/v1/media/\(mediaId)/stream")
+        URL(string: "\(normalizedBaseUrl)/api/v1/media/\(mediaId)/stream?compat=apple")
     }
 
     func authHeaders() -> [String: String] {
+        var headers: [String: String] = ["User-Agent": "Reelmark-iOS"]
         let tok = tokenProvider().trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !tok.isEmpty else { return [:] }
-        return ["Authorization": "Bearer \(tok)"]
+        if !tok.isEmpty {
+            headers["Authorization"] = "Bearer \(tok)"
+        }
+        return headers
     }
 
     func request<Response: Decodable>(
