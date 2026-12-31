@@ -84,6 +84,8 @@ fun SettingsScreen(
     onTestAllPaths: () -> Unit,
     onToggleAutoAdvance: () -> Unit,
     onToggleLoop: () -> Unit,
+    onToggleTranscode: (Boolean) -> Unit,
+    onSetQuality: (String) -> Unit,
     onRefreshToken: () -> Unit,
     onTriggerScanAll: () -> Unit,
     onSaveSource: (originalId: String?, updated: SourceConfigDto) -> Unit,
@@ -323,6 +325,45 @@ fun SettingsScreen(
                         checked = state.loopEnabled,
                         onCheckedChange = { onToggleLoop() },
                     )
+                    HorizontalDivider(color = ReelSurfaceVariant)
+                    SwitchRow(
+                        title = "实时转码（HLS）",
+                        subtitle = "开启后走服务端核显实时转码，关闭则原画直连",
+                        checked = state.transcodeEnabled,
+                        onCheckedChange = onToggleTranscode,
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "默认播放清晰度",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            listOf("orig" to "原画", "1080p" to "1080p", "720p" to "720p").forEach { (key, label) ->
+                                val selected = state.streamQuality == key
+                                if (selected) {
+                                    Button(
+                                        onClick = { onSetQuality(key) },
+                                        modifier = Modifier.weight(1f),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                    ) {
+                                        Text(label, maxLines = 1)
+                                    }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = { onSetQuality(key) },
+                                        modifier = Modifier.weight(1f),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                    ) {
+                                        Text(label, maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),

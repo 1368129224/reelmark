@@ -459,6 +459,45 @@ struct SettingsScreen: View {
                 )
             )
 
+            Divider().background(ReelTheme.surfaceVariant)
+
+            switchRow(
+                title: "实时转码（HLS）",
+                subtitle: "开启后走服务端核显实时转码，关闭则原画直连",
+                isOn: Binding(
+                    get: { vm.transcodeEnabled },
+                    set: { vm.setTranscodeEnabled($0) }
+                )
+            )
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("默认播放清晰度")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundColor(ReelTheme.textPrimary)
+
+                HStack(spacing: 8) {
+                    ForEach([("orig", "原画"), ("1080p", "1080p"), ("720p", "720p")], id: \.0) { key, label in
+                        let selected = vm.streamQuality == key
+                        Button {
+                            vm.setStreamQuality(key)
+                        } label: {
+                            Text(label)
+                                .font(.subheadline.weight(selected ? .semibold : .medium))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .foregroundColor(selected ? .white : ReelTheme.textPrimary)
+                                .background(selected ? ReelTheme.accent : Color.clear)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10)
+                                        .stroke(selected ? ReelTheme.accent : ReelTheme.muted.opacity(0.45), lineWidth: 1)
+                                )
+                                .cornerRadius(10)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
             HStack(spacing: 10) {
                 Button {
                     vm.refreshToken()

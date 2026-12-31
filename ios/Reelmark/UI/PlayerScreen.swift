@@ -319,12 +319,33 @@ struct PlayerScreen: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                    Button {
-                        vm.cycleStreamQuality()
+                    Menu {
+                        Button {
+                            vm.setTranscodeEnabled(!vm.transcodeEnabled)
+                        } label: {
+                            Label(
+                                vm.transcodeEnabled ? "实时转码：已开启" : "实时转码：已关闭",
+                                systemImage: vm.transcodeEnabled ? "bolt.fill" : "bolt.slash"
+                            )
+                        }
+
+                        Divider()
+
+                        ForEach([("orig", "原画（直连）"), ("1080p", "1080p（实时转码）"), ("720p", "720p（实时转码）")], id: \.0) { key, label in
+                            Button {
+                                vm.setStreamQuality(key)
+                            } label: {
+                                if vm.streamQuality == key {
+                                    Label(label, systemImage: "checkmark")
+                                } else {
+                                    Text(label)
+                                }
+                            }
+                        }
                     } label: {
                         Text(vm.streamQuality == "orig" ? "原画" : vm.streamQuality)
                             .font(.caption.weight(.semibold))
-                            .foregroundColor(vm.streamQuality == "orig" ? .white : ReelTheme.accent)
+                            .foregroundColor(vm.transcodeEnabled ? ReelTheme.accent : .white)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 6)
                             .background(Color.white.opacity(0.14))

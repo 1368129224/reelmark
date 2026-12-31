@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -40,6 +41,9 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -47,6 +51,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -112,7 +117,7 @@ fun PlayerScreen(
     onReportDuration: (Long, Double, Int, Int) -> Unit,
     onToggleAutoAdvance: () -> Unit,
     onCycleSpeed: () -> Unit,
-    onCycleQuality: () -> Unit,
+    onToggleTranscode: (Boolean) -> Unit,
     onSetQuality: (String) -> Unit,
     onStopHls: (Long, String) -> Unit,
     onToggleLoop: () -> Unit,
@@ -147,7 +152,8 @@ fun PlayerScreen(
     var quickSeekHint by remember { mutableStateOf<String?>(null) }
     var rateBurstStars by remember { mutableStateOf<Int?>(null) }
     var activeMediaId by remember { mutableLongStateOf(-1L) }
-    var activeQuality by remember { mutableStateOf("orig") }
+    var activeQuality by remember { mutableStateOf(state.streamQuality) }
+    var qualityMenuExpanded by remember { mutableStateOf(false) }
     var editMetaTarget by remember { mutableStateOf<MediaItem?>(null) }
     var liveResolution by remember { mutableStateOf("") }
 
@@ -665,12 +671,74 @@ fun PlayerScreen(
                         }
                     }
                 }
-                TextButton(onClick = onCycleQuality) {
-                    Text(
-                        text = if (state.streamQuality == "orig") "原画" else state.streamQuality,
-                        color = if (state.streamQuality == "orig") Color.White else ReelAccent,
-                        fontWeight = if (state.streamQuality == "orig") FontWeight.Normal else FontWeight.Bold,
-                    )
+                Box {
+                    TextButton(onClick = { qualityMenuExpanded = true }) {
+                        Text(
+                            text = if (state.streamQuality == "orig") "原画" else state.streamQuality,
+                            color = if (state.transcodeEnabled) ReelAccent else Color.White,
+                            fontWeight = if (state.transcodeEnabled) FontWeight.Bold else FontWeight.Normal,
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = qualityMenuExpanded,
+                        onDismissRequest = { qualityMenuExpanded = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Text("实时转码")
+                                    Switch(
+                                        checked = state.transcodeEnabled,
+                                        onCheckedChange = {
+                                            qualityMenuExpanded = false
+                                            onToggleTranscode(it)
+                                        },
+                                    )
+                                }
+                            },
+                            onClick = {
+                                qualityMenuExpanded = false
+                                onToggleTranscode(!state.transcodeEnabled)
+                            },
+                        )
+                        HorizontalDivider()
+                        listOf(
+                            "orig" to "原画（直连）",
+                            "1080p" to "1080p（实时转码）",
+                            "720p" to "720p（实时转码）",
+                        ).forEach { (key, label) ->
+                            val selected = state.streamQuality == key
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = label,
+                                        color = if (selected) ReelAccent else Color.Unspecified,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    )
+                                },
+                                trailingIcon =
+                                    if (selected) {
+                                        {
+                                            Icon(
+                                                imageVector = Icons.Filled.Check,
+                                                contentDescription = null,
+                                                tint = ReelAccent,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                onClick = {
+                                    qualityMenuExpanded = false
+                                    onSetQuality(key)
+                                },
+                            )
+                        }
+                    }
                 }
                 TextButton(onClick = onCycleSpeed) {
                     Icon(Icons.Filled.Speed, contentDescription = "倍速", tint = Color.White, modifier = Modifier.size(16.dp))

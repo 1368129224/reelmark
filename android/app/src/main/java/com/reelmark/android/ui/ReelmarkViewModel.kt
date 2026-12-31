@@ -67,6 +67,7 @@ data class ReelmarkUiState(
     val autoAdvanceOnRate: Boolean = false,
     val playbackSpeed: Float = 1.0f,
     val loopEnabled: Boolean = false,
+    val transcodeEnabled: Boolean = false,
     val streamQuality: String = "orig",
     val deletingMediaId: Long? = null,
     // Settings state
@@ -93,6 +94,8 @@ class ReelmarkViewModel(
     private val saved = sessionStore.load()
     private val repository = ReelmarkRepository(saved.serverUrl, saved.token)
 
+    private var lastTranscodeProfile: String = saved.lastTranscodeProfile
+
     private val _uiState =
         MutableStateFlow(
             ReelmarkUiState(
@@ -101,6 +104,8 @@ class ReelmarkViewModel(
                 username = saved.username,
                 selectedSourceId = saved.lastSourceId,
                 autoAdvanceOnRate = saved.autoAdvanceOnRate,
+                transcodeEnabled = saved.transcodeEnabled,
+                streamQuality = saved.streamQuality,
             ),
         )
     val uiState: StateFlow<ReelmarkUiState> = _uiState.asStateFlow()
@@ -118,21 +123,36 @@ class ReelmarkViewModel(
             repository.hlsUrl(mediaId, quality)
         }
 
-    fun cycleStreamQuality() {
-        val next =
-            when (_uiState.value.streamQuality) {
-                "orig" -> "720p"
-                "720p" -> "540p"
-                "540p" -> "1080p"
-                else -> "orig"
+    fun setTranscodeEnabled(enabled: Boolean) {
+        val targetQuality =
+            if (enabled) {
+                val cur = _uiState.value.streamQuality
+                if (cur == "1080p" || cur == "720p") cur else lastTranscodeProfile
+            } else {
+                "orig"
             }
-        setStreamQuality(next)
+        setStreamQuality(targetQuality)
     }
 
     fun setStreamQuality(quality: String) {
-        val normalized = if (quality in listOf("orig", "540p", "720p", "1080p")) quality else "orig"
-        val label = if (normalized == "orig") "原画直连" else "$normalized 实时转码"
-        _uiState.update { it.copy(streamQuality = normalized, toastMessage = "已切换：$label") }
+        val normalized =
+            when (quality) {
+                "1080p", "720p" -> quality
+                else -> "orig"
+            }
+        val enabled = normalized != "orig"
+        if (enabled) {
+            lastTranscodeProfile = normalized
+        }
+        sessionStore.saveTranscodePreference(enabled, normalized, lastTranscodeProfile)
+        val label = if (!enabled) "原画直连" else "$normalized 实时转码"
+        _uiState.update {
+            it.copy(
+                transcodeEnabled = enabled,
+                streamQuality = normalized,
+                toastMessage = "已切换：$label",
+            )
+        }
     }
 
     fun stopHlsSession(

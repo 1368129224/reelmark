@@ -10,6 +10,9 @@ data class SavedSession(
     val expiresAt: Long = 0L,
     val lastSourceId: String = "",
     val autoAdvanceOnRate: Boolean = false,
+    val transcodeEnabled: Boolean = false,
+    val streamQuality: String = "orig",
+    val lastTranscodeProfile: String = "720p",
 ) {
     val isLoggedIn: Boolean
         get() = serverUrl.isNotBlank() && token.isNotBlank()
@@ -25,15 +28,29 @@ class SessionStore(
     private val prefs: SharedPreferences =
         context.getSharedPreferences("reelmark_session", Context.MODE_PRIVATE)
 
-    fun load(): SavedSession =
-        SavedSession(
+    fun load(): SavedSession {
+        val enabled = prefs.getBoolean(KEY_TRANSCODE_ENABLED, false)
+        val rawQuality = prefs.getString(KEY_STREAM_QUALITY, "orig") ?: "orig"
+        val lastProfile = prefs.getString(KEY_LAST_TRANSCODE_PROFILE, "720p") ?: "720p"
+        val safeLast = if (lastProfile == "1080p" || lastProfile == "720p") lastProfile else "720p"
+        val safeQuality =
+            when {
+                !enabled -> "orig"
+                rawQuality == "1080p" || rawQuality == "720p" -> rawQuality
+                else -> safeLast
+            }
+        return SavedSession(
             serverUrl = prefs.getString(KEY_SERVER_URL, SavedSession.DEFAULT_SERVER_URL) ?: SavedSession.DEFAULT_SERVER_URL,
             username = prefs.getString(KEY_USERNAME, "admin") ?: "admin",
             token = prefs.getString(KEY_TOKEN, "") ?: "",
             expiresAt = prefs.getLong(KEY_EXPIRES_AT, 0L),
             lastSourceId = prefs.getString(KEY_LAST_SOURCE, "") ?: "",
             autoAdvanceOnRate = prefs.getBoolean(KEY_AUTO_ADVANCE, false),
+            transcodeEnabled = enabled,
+            streamQuality = safeQuality,
+            lastTranscodeProfile = safeLast,
         )
+    }
 
     fun saveLogin(
         serverUrl: String,
@@ -58,6 +75,19 @@ class SessionStore(
         prefs.edit().putBoolean(KEY_AUTO_ADVANCE, enabled).apply()
     }
 
+    fun saveTranscodePreference(
+        enabled: Boolean,
+        quality: String,
+        lastProfile: String,
+    ) {
+        prefs
+            .edit()
+            .putBoolean(KEY_TRANSCODE_ENABLED, enabled)
+            .putString(KEY_STREAM_QUALITY, quality)
+            .putString(KEY_LAST_TRANSCODE_PROFILE, lastProfile)
+            .apply()
+    }
+
     fun clearToken() {
         prefs
             .edit()
@@ -73,5 +103,8 @@ class SessionStore(
         const val KEY_EXPIRES_AT = "expires_at"
         const val KEY_LAST_SOURCE = "last_source_id"
         const val KEY_AUTO_ADVANCE = "auto_advance_on_rate"
+        const val KEY_TRANSCODE_ENABLED = "transcode_enabled"
+        const val KEY_STREAM_QUALITY = "stream_quality"
+        const val KEY_LAST_TRANSCODE_PROFILE = "last_transcode_profile"
     }
 }

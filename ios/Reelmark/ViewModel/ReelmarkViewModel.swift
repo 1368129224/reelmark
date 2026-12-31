@@ -46,8 +46,10 @@ final class ReelmarkViewModel: ObservableObject {
     @Published var autoAdvanceOnRate: Bool
     @Published var playbackSpeed: Float = 1.0
     @Published var loopEnabled: Bool = false
+    @Published var transcodeEnabled: Bool = false
     @Published var streamQuality: String = "orig"
     @Published var deletingMediaId: Int64? = nil
+    private var lastTranscodeProfile: String = "720p"
 
     // Settings state
     @Published var serverSettings: SettingsResponse? = nil
@@ -66,6 +68,9 @@ final class ReelmarkViewModel: ObservableObject {
         self.username = saved.username
         self.selectedSourceId = saved.lastSourceId
         self.autoAdvanceOnRate = saved.autoAdvanceOnRate
+        self.transcodeEnabled = saved.transcodeEnabled
+        self.streamQuality = saved.streamQuality
+        self.lastTranscodeProfile = saved.lastTranscodeProfile
 
         if saved.isLoggedIn {
             bootstrapSession()
@@ -84,21 +89,26 @@ final class ReelmarkViewModel: ObservableObject {
         return repository.hlsUrl(mediaId: mediaId, profile: q)
     }
 
-    func cycleStreamQuality() {
-        let next: String
-        switch streamQuality {
-        case "orig": next = "720p"
-        case "720p": next = "540p"
-        case "540p": next = "1080p"
-        default: next = "orig"
+    func setTranscodeEnabled(_ enabled: Bool) {
+        let targetQuality: String
+        if enabled {
+            targetQuality = (streamQuality == "1080p" || streamQuality == "720p") ? streamQuality : lastTranscodeProfile
+        } else {
+            targetQuality = "orig"
         }
-        setStreamQuality(next)
+        setStreamQuality(targetQuality)
     }
 
     func setStreamQuality(_ quality: String) {
-        let normalized = ["orig", "540p", "720p", "1080p"].contains(quality) ? quality : "orig"
+        let normalized = (quality == "1080p" || quality == "720p") ? quality : "orig"
+        let enabled = normalized != "orig"
+        if enabled {
+            lastTranscodeProfile = normalized
+        }
+        transcodeEnabled = enabled
         streamQuality = normalized
-        showToast(normalized == "orig" ? "已切换：原画直连" : "已切换：\(normalized) 实时转码")
+        sessionStore.saveTranscodePreference(enabled: enabled, quality: normalized, lastProfile: lastTranscodeProfile)
+        showToast(enabled ? "已切换：\(normalized) 实时转码" : "已切换：原画直连")
     }
 
     func stopHlsSession(mediaId: Int64, profile: String) {
