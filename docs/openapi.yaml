@@ -1,0 +1,1061 @@
+---
+openapi: 3.0.3
+info:
+  title: Reelmark API
+  version: 1.0.0
+  description: Reelmark 后端独立 REST/SSE/流媒体 API。挂载在 /api/* 与 /api/v1/*，支持 Bearer
+    Token 与 Cookie 认证。
+servers:
+  - url: '{origin}{basePath}/api/v1'
+    description: 版本化 API 前缀（推荐 Android 客户端使用）
+    variables:
+      origin:
+        default: http://127.0.0.1:8099
+      basePath:
+        default: ''
+  - url: '{origin}{basePath}/api'
+    description: 兼容 API 前缀（Web 前端默认使用）
+    variables:
+      origin:
+        default: http://127.0.0.1:8099
+      basePath:
+        default: ''
+security:
+  - bearerAuth: []
+  - cookieAuth: []
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: HMAC-SHA256
+      description: 通过 POST /auth/login 或 POST /auth/refresh 获取；修改密码后旧 token
+        自动失效。
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: rm_session
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+      required:
+        - error
+    ServerInfo:
+      type: object
+      properties:
+        name:
+          type: string
+          example: reelmark
+        version:
+          type: string
+          example: dev
+        api_version:
+          type: string
+          example: v1
+        auth:
+          type: array
+          items:
+            type: string
+            enum:
+              - cookie
+              - bearer
+    LoginRequest:
+      type: object
+      required:
+        - username
+        - password
+      properties:
+        username:
+          type: string
+        password:
+          type: string
+          format: password
+        ttl_days:
+          type: integer
+          minimum: 1
+          maximum: 90
+          default: 14
+          description: Token 有效天数
+    TokenResponse:
+      type: object
+      properties:
+        ok:
+          type: boolean
+        username:
+          type: string
+        token:
+          type: string
+        token_type:
+          type: string
+          example: Bearer
+        expires_at:
+          type: integer
+          format: int64
+          description: Unix 秒级过期时间戳
+    MeResponse:
+      type: object
+      properties:
+        username:
+          type: string
+        version:
+          type: string
+        api_version:
+          type: string
+        auth_method:
+          type: string
+          enum:
+            - bearer
+            - cookie
+        ui_theme:
+          type: string
+          enum:
+            - auto
+            - light
+            - dark
+        capabilities:
+          type: object
+          properties:
+            transcode:
+              type: boolean
+            confirm_delete:
+              type: boolean
+            confirm_organize:
+              type: boolean
+            default_target:
+              type: string
+            sse:
+              type: boolean
+    SourceStat:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        path:
+          type: string
+        enabled:
+          type: boolean
+        total:
+          type: integer
+        watched:
+          type: integer
+        rated:
+          type: integer
+        watched_unrated:
+          type: integer
+        missing:
+          type: integer
+    Media:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int64
+        source_id:
+          type: string
+        rel_path:
+          type: string
+        name:
+          type: string
+        title:
+          type: string
+        size:
+          type: integer
+          format: int64
+        mtime:
+          type: integer
+          format: int64
+        ext:
+          type: string
+        kind:
+          type: string
+          enum:
+            - video
+            - audio
+        duration:
+          type: number
+        width:
+          type: integer
+        height:
+          type: integer
+        rating:
+          type: integer
+          minimum: 0
+          maximum: 5
+        watched:
+          type: boolean
+        watched_at:
+          type: integer
+          format: int64
+        rated_at:
+          type: integer
+          format: int64
+        org_tag:
+          type: string
+        org_stars:
+          type: integer
+        position:
+          type: number
+        status:
+          type: string
+          enum:
+            - present
+            - missing
+            - organized
+            - deleted
+        organized:
+          type: boolean
+        organized_to:
+          type: string
+    BrowseResponse:
+      type: object
+      properties:
+        dir:
+          type: string
+        breadcrumb:
+          type: array
+          items:
+            type: string
+        dirs:
+          type: array
+          items:
+            type: string
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Media'
+        page:
+          type: integer
+        page_size:
+          type: integer
+        total:
+          type: integer
+    TargetInfo:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        path:
+          type: string
+        root:
+          type: string
+        mode:
+          type: string
+          enum:
+            - move
+            - copy
+        on_conflict:
+          type: string
+          enum:
+            - rename
+            - suffix
+            - skip
+            - overwrite
+        template:
+          type: string
+        subdir_template:
+          type: string
+        exists:
+          type: boolean
+    OrganizeParams:
+      type: object
+      properties:
+        target_id:
+          type: string
+        ids:
+          type: array
+          items:
+            type: integer
+            format: int64
+        source:
+          type: string
+        dir:
+          type: string
+        subdir:
+          type: string
+          description: 在 target.subdir_template 之后额外追加的子目录（通常留空）
+        min_stars:
+          type: integer
+          minimum: 1
+          maximum: 5
+        only_watched:
+          type: boolean
+        mode:
+          type: string
+          enum:
+            - move
+            - copy
+        on_conflict:
+          type: string
+          enum:
+            - rename
+            - suffix
+            - skip
+            - overwrite
+        template:
+          type: string
+        subdir_template:
+          type: string
+        tag:
+          type: string
+        name:
+          type: string
+        random_suffix:
+          type: boolean
+        confirm:
+          type: boolean
+paths:
+  /info:
+    get:
+      summary: 服务元信息与能力发现（公开）
+      security: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServerInfo'
+  /openapi.yaml:
+    get:
+      summary: 获取本 OpenAPI 契约（公开）
+      security: []
+      responses:
+        '200':
+          description: OpenAPI YAML
+  /auth/login:
+    post:
+      summary: 登录并获取 Bearer Token（同时下发 Cookie）
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: 登录成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+        '401':
+          description: 用户名或密码错误
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: 尝试过于频繁
+  /auth/refresh:
+    post:
+      summary: 刷新当前会话并换发新 Bearer Token
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                ttl_days:
+                  type: integer
+                  minimum: 1
+                  maximum: 90
+                  default: 14
+      responses:
+        '200':
+          description: 新 Token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+  /auth/logout:
+    post:
+      summary: 退出登录（清除 Cookie；Bearer 客户端本地丢弃 token 即可）
+      responses:
+        '200':
+          description: OK
+  /auth/me:
+    get:
+      summary: 当前登录用户与服务端能力
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeResponse'
+  /auth/password:
+    post:
+      summary: 修改密码（旧 Cookie/Bearer 立即全部失效，返回新 Token）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - old
+                - new
+              properties:
+                old:
+                  type: string
+                new:
+                  type: string
+                  minLength: 8
+      responses:
+        '200':
+          description: 修改成功并返回新 Token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+  /sources:
+    get:
+      summary: 列出所有已配置源及统计信息
+      responses:
+        '200':
+          description: 源统计列表
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/SourceStat'
+  /scan:
+    post:
+      summary: 触发异步扫描
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                source:
+                  type: string
+                  description: 源 ID，留空则扫描全部源
+      responses:
+        '202':
+          description: 已入队
+        '409':
+          description: 扫描已在运行
+  /scan/status:
+    get:
+      summary: 获取扫描进度
+      responses:
+        '200':
+          description: OK
+  /events:
+    get:
+      summary: SSE 实时事件流（scan / organize / transcode）
+      responses:
+        '200':
+          description: text/event-stream
+  /browse:
+    get:
+      summary: 按目录浏览媒体文件（分页、筛选、搜索、排序）
+      parameters:
+        - name: source
+          in: query
+          schema:
+            type: string
+        - name: path
+          in: query
+          schema:
+            type: string
+        - name: q
+          in: query
+          schema:
+            type: string
+        - name: filter
+          in: query
+          schema:
+            type: string
+            enum:
+              - ''
+              - unwatched
+              - watched
+              - unrated
+              - rated
+              - organized
+              - missing
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum:
+              - name
+              - size
+              - mtime
+              - rating
+              - duration
+        - name: dir
+          in: query
+          schema:
+            type: string
+            enum:
+              - asc
+              - desc
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: page_size
+          in: query
+          schema:
+            type: integer
+            default: 200
+            maximum: 500
+      responses:
+        '200':
+          description: 目录内容
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BrowseResponse'
+  /media/{id}:
+    get:
+      summary: 获取单条媒体元信息
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Media'
+    delete:
+      summary: 删除媒体源文件
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+        - name: confirm
+          in: query
+          schema:
+            type: string
+            enum:
+              - '1'
+      responses:
+        '200':
+          description: 删除成功
+        '409':
+          description: 需要二次确认
+  /media/{id}/stream:
+    get:
+      summary: 媒体流媒体播放与下载（支持 Range / If-Range / ETag / HEAD）
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+        - name: download
+          in: query
+          schema:
+            type: string
+            enum:
+              - '1'
+        - name: variant
+          in: query
+          schema:
+            type: string
+            enum:
+              - 540p
+              - 720p
+              - 1080p
+      responses:
+        '200':
+          description: 完整流
+        '206':
+          description: Range 分段流
+        '404':
+          description: 文件不存在或转码未就绪
+    head:
+      summary: 探测流媒体大小、MIME 与 Range 支持（适合 ExoPlayer / Media3）
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: '含 Content-Length 与 Accept-Ranges: bytes'
+  /media/{id}/rating:
+    post:
+      summary: 设置星级（0..5，0 表示清除评分）
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - stars
+              properties:
+                stars:
+                  type: integer
+                  minimum: 0
+                  maximum: 5
+      responses:
+        '200':
+          description: OK
+  /media/{id}/org-meta:
+    post:
+      summary: 持久化单文件整理元数据（分类 tag、名称 name）
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                tag:
+                  type: string
+                name:
+                  type: string
+                stars:
+                  type: integer
+                suffix:
+                  type: boolean
+      responses:
+        '200':
+          description: OK
+  /media/{id}/watched:
+    post:
+      summary: 标记已看/未看
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - watched
+              properties:
+                watched:
+                  type: boolean
+      responses:
+        '200':
+          description: OK
+  /media/{id}/progress:
+    post:
+      summary: 上报播放进度（服务端按阈值自动置已看）
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                position:
+                  type: number
+                duration:
+                  type: number
+                width:
+                  type: integer
+                height:
+                  type: integer
+                ended:
+                  type: boolean
+                playing:
+                  type: boolean
+      responses:
+        '200':
+          description: OK
+  /media/{id}/duration:
+    post:
+      summary: 上报媒体时长与原始分辨率
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                duration:
+                  type: number
+                width:
+                  type: integer
+                height:
+                  type: integer
+      responses:
+        '200':
+          description: OK
+  /media/batch:
+    post:
+      summary: 批量操作（评分 / 改分类 / 改名 / 已看 / 删除 / 整理）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - ids
+                - action
+              properties:
+                ids:
+                  type: array
+                  items:
+                    type: integer
+                    format: int64
+                action:
+                  type: string
+                  enum:
+                    - rate
+                    - tag
+                    - name
+                    - watched
+                    - delete
+                    - organize
+                stars:
+                  type: integer
+                tag:
+                  type: string
+                names:
+                  type: array
+                  items:
+                    type: string
+                watched:
+                  type: boolean
+                target_id:
+                  type: string
+                confirm:
+                  type: boolean
+      responses:
+        '200':
+          description: OK
+        '202':
+          description: 批量整理已入队
+        '409':
+          description: 删除需确认
+  /media/{id}/transcode:
+    post:
+      summary: 触发按需转码
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                profile:
+                  type: string
+                  enum:
+                    - 540p
+                    - 720p
+                    - 1080p
+                  default: 720p
+                force:
+                  type: boolean
+      responses:
+        '202':
+          description: 已入队
+        '409':
+          description: 转码未启用或缺 ffmpeg
+    get:
+      summary: 查询转码状态
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+        - name: profile
+          in: query
+          schema:
+            type: string
+            enum:
+              - 540p
+              - 720p
+              - 1080p
+            default: 720p
+      responses:
+        '200':
+          description: OK
+  /organize/preview:
+    get:
+      summary: 预览整理计划（Query 参数）
+      responses:
+        '200':
+          description: OK
+    post:
+      summary: 预览整理计划（JSON 参数）
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrganizeParams'
+      responses:
+        '200':
+          description: OK
+  /organize/run:
+    post:
+      summary: 提交整理批次
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrganizeParams'
+      responses:
+        '202':
+          description: 已入队，返回 batch_id
+        '409':
+          description: 需要确认
+  /organize/batches:
+    get:
+      summary: 列出整理历史批次
+      parameters:
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: page_size
+          in: query
+          schema:
+            type: integer
+            default: 30
+      responses:
+        '200':
+          description: OK
+  /organize/batches/{id}:
+    get:
+      summary: 查看单个整理批次及明细
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: OK
+  /organize/batches/{id}/undo:
+    post:
+      summary: 撤销整理批次
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: OK
+  /targets:
+    get:
+      summary: 列出整理目标库
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/TargetInfo'
+  /targets/{id}/subdirs:
+    get:
+      summary: 列出目标库下的子目录
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: path
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: OK
+  /targets/{id}/mkdir:
+    post:
+      summary: 在目标库下新建子目录
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - subdir
+              properties:
+                subdir:
+                  type: string
+      responses:
+        '200':
+          description: OK
+  /dirs/browse:
+    post:
+      summary: 浏览指定容器根目录下的子目录
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - root
+              properties:
+                root:
+                  type: string
+                sub:
+                  type: string
+      responses:
+        '200':
+          description: OK
+  /dirs/mkdir:
+    post:
+      summary: 在指定容器根目录下新建子目录
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - root
+              properties:
+                root:
+                  type: string
+                sub:
+                  type: string
+                name:
+                  type: string
+      responses:
+        '200':
+          description: OK
+  /settings:
+    get:
+      summary: 读取生效配置（敏感字段已脱敏）
+      responses:
+        '200':
+          description: OK
+    put:
+      summary: 热更新并写回配置
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: OK
+        '400':
+          description: 校验失败
+  /settings/validate:
+    post:
+      summary: 仅校验配置不落盘
+      responses:
+        '200':
+          description: OK
+  /settings/preview-name:
+    post:
+      summary: 实时预览命名模板与真实落点路径
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                target_id:
+                  type: string
+                template:
+                  type: string
+                subdir_template:
+                  type: string
+                subdir:
+                  type: string
+                stars:
+                  type: integer
+                tag:
+                  type: string
+                name:
+                  type: string
+                ext:
+                  type: string
+      responses:
+        '200':
+          description: OK
+  /settings/test-paths:
+    post:
+      summary: 检查源目录可读性与目标目录可写性
+      responses:
+        '200':
+          description: OK

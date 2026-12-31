@@ -33,8 +33,8 @@ func main() {
 }
 
 func run() error {
-	var configPath, dataDir, cacheDir, listenOverride, setPassword string
-	var health bool
+	var configPath, dataDir, cacheDir, listenOverride, setPassword, webDir string
+	var health, apiOnly bool
 	defCfg := os.Getenv("REELMARK_CONFIG")
 	if defCfg == "" {
 		defCfg = "./config/config.toml"
@@ -43,12 +43,16 @@ func run() error {
 	if defData == "" {
 		defData = "./data"
 	}
+	defAPIOnly := strings.EqualFold(os.Getenv("REELMARK_API_ONLY"), "true") || os.Getenv("REELMARK_API_ONLY") == "1"
+	defWebDir := os.Getenv("REELMARK_WEB_DIR")
 	flag.StringVar(&configPath, "config", defCfg, "配置文件路径")
 	flag.StringVar(&dataDir, "data", defData, "数据目录")
 	flag.StringVar(&listenOverride, "addr", "", "覆盖监听地址")
 	cacheDir = os.Getenv("REELMARK_CACHE")
 	flag.StringVar(&setPassword, "set-password", "", "设置密码后退出（也可写 环境变量 REELMARK_SET_PASSWORD）")
 	flag.BoolVar(&health, "health", false, "检查健康接口后退出")
+	flag.BoolVar(&apiOnly, "api-only", defAPIOnly, "仅启动纯后端 API 模式，不托管 Web 前端（也可设 REELMARK_API_ONLY=1）")
+	flag.StringVar(&webDir, "web-dir", defWebDir, "外挂静态 Web 前端目录，留空使用内嵌前端（也可设 REELMARK_WEB_DIR）")
 	flag.Parse()
 	if setPassword == "" {
 		setPassword = os.Getenv("REELMARK_SET_PASSWORD")
@@ -105,7 +109,10 @@ func run() error {
 		return err
 	}
 	defer func() { _ = db.Close() }()
-	srv, err := web.New(web.Options{ConfigPath: configPath, DataDir: dataDir, CacheDir: cacheDir, Version: version}, db, cfg)
+	srv, err := web.New(web.Options{
+		ConfigPath: configPath, DataDir: dataDir, CacheDir: cacheDir, Version: version,
+		APIOnly: apiOnly, WebDir: webDir,
+	}, db, cfg)
 	if err != nil {
 		return err
 	}
@@ -123,7 +130,13 @@ func run() error {
 		defer cancel()
 		_ = httpSrv.Shutdown(shCtx)
 	}()
-	log.Printf("reelmark %s listening on %s", version, cfg.Server.Listen)
+	mode := "full"
+	if apiOnly {
+		mode = "api-only"
+	} else if webDir != "" {
+		mode = "web-dir:" + webDir
+	}
+	log.Printf("reelmark %s listening on %s (mode=%s)", version, cfg.Server.Listen, mode)
 	err = httpSrv.ListenAndServe()
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil

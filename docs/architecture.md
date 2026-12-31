@@ -2,18 +2,32 @@
 
 > 配套文档：[需求与方案](requirements.md) · [接口清单](api.md) · [页面线框](ui.md)
 
-## 1. 进程结构
+## 1. 前后端解耦架构与进程结构
 
 ```text
-reelmark (单进程)
-├── HTTP 服务（net/http）
-│   ├── 页面路由（服务端渲染 html/template，模板 embed）
-│   ├── /api/*（JSON）
-│   └── /api/events（SSE：扫描 / 整理 / 预留转码进度）
-├── 扫描器（按需触发 / 可选定时，单 goroutine，流式）
-├── 整理执行器（单队列，串行执行 batch）
-└── SQLite（单连接池，WAL）
+reelmark
+├── 后端 API 服务（internal/api，零 HTML / 零模板 / 零前端静态依赖）
+│   ├── /healthz
+│   ├── /api/* & /api/v1/*（JSON REST，双栈认证：Bearer Token + Cookie，可选 CORS）
+│   ├── /api/v1/media/{id}/stream（GET / HEAD / Range / If-Range / ETag）
+│   ├── /api/v1/events（SSE：扫描 / 整理 / 转码进度）
+│   ├── /api/v1/openapi.yaml（面向 Android / 第三方客户端的 OpenAPI 3.0 契约）
+│   ├── 扫描器（按需触发 / 可选定时，单 goroutine，流式）
+│   ├── 整理执行器（单队列，串行执行 batch）
+│   └── SQLite（单连接池，WAL）
+├── 独立纯静态 Web 前端（web/，无任何 Go html/template 依赖）
+│   ├── login.html / files.html / organize.html / settings.html / mobile.html
+│   └── static/api.js（前端统一 API SDK，支持同源或跨源 REELMARK_API_BASE）+ 业务脚本
+└── 静态前端托管层（internal/webui，可按需挂载或关闭）
+    ├── 页面路由 & 移动端 UA 跳转（/ -> /m 或 /files）
+    └── PWA 资源（manifest.webmanifest / sw.js / icons）
 ```
+
+### 运行模式
+
+- **默认一体化模式**（`reelmark`）：`internal/web` 装配 `internal/api` + 内嵌 `web/`，单容器开箱即用，同时服务 Web 浏览器与独立 Android App。
+- **纯后端 API 模式**（`reelmark -api-only` 或 `REELMARK_API_ONLY=1`）：完全不挂载任何 Web 前端路由，仅提供 `/healthz`、`/api/*`、`/api/v1/*`，适合专供 Android App 或外置 Nginx/Caddy 托管静态前端。
+- **外挂前端模式**（`reelmark -web-dir ./web` 或 `REELMARK_WEB_DIR=./web`）：直接从磁盘托管静态前端文件，修改前端无需重新编译 Go 二进制。
 
 - 所有写操作串行化（`sync.Mutex` + 单写连接），避免 SQLite `SQLITE_BUSY`。
 - 进程内无长驻 worker：扫描/整理/转码都是按需启动的 goroutine（转码后续是外部 ffmpeg 进程）。
@@ -23,9 +37,10 @@ reelmark (单进程)
 
 ```toml
 [server]
-listen      = "0.0.0.0:8099"
-base_url    = ""            # 反代子路径，如 "/reelmark"
-trust_proxy = false
+listen       = "0.0.0.0:8099"
+base_url     = ""            # 反代子路径，如 "/reelmark"
+trust_proxy  = false
+cors_origins = []            # 允许跨域访问 API 的前端源（如 ["http://localhost:5173"]）；原生 App 无需配置
 
 [auth]
 username      = "admin"

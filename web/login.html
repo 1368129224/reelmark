@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>登录 · reelmark</title><link rel="stylesheet" href="./static/app.css"></head>
+<body class="login-body"><main class="login-card"><h1>reelmark</h1><p class="muted">登录后管理你的片库</p>
+<label>用户名<input id="username" value="admin" autocomplete="username"></label>
+<label>密码<input id="password" type="password" autocomplete="current-password" autofocus></label>
+<button id="login-btn" type="button">登录</button><p id="login-error" class="error"></p></main>
+<script src="./static/api.js"></script>
+<script>
+(() => {
+  'use strict';
+  const nextRaw = new URLSearchParams(location.search).get('next') || '';
+  const targetUrl = window.RMAPI.safeNextURL(nextRaw);
+  async function submit() {
+    const errEl = document.getElementById('login-error');
+    errEl.textContent = '';
+    try {
+      await window.RMAPI.login(document.getElementById('username').value, document.getElementById('password').value);
+      history.replaceState(null, '', targetUrl);
+      location.reload();
+    } catch (e) {
+      errEl.textContent = (e && e.message) || '登录失败';
+    }
+  }
+  document.getElementById('login-btn').onclick = submit;
+  document.getElementById('password').addEventListener('keydown', e => { if (e.key === 'Enter') submit(); });
+})();
+</script></body></html>

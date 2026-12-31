@@ -48,6 +48,10 @@ final class ReelmarkClient {
         URL(string: "\(normalizedBaseUrl)/api/v1/media/\(mediaId)/stream?compat=apple")
     }
 
+    func hlsUrl(mediaId: Int64, profile: String) -> URL? {
+        URL(string: "\(normalizedBaseUrl)/api/v1/media/\(mediaId)/hls/\(profile)/index.m3u8")
+    }
+
     func authHeaders() -> [String: String] {
         var headers: [String: String] = ["User-Agent": "Reelmark-iOS"]
         let tok = tokenProvider().trimmingCharacters(in: .whitespacesAndNewlines)

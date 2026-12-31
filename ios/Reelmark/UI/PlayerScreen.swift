@@ -112,6 +112,9 @@ struct PlayerScreen: View {
         .onDisappear {
             quickSeekTask?.cancel()
             rateBurstTask?.cancel()
+            if let cur = currentItem, vm.streamQuality != "orig" {
+                vm.stopHlsSession(mediaId: cur.id, profile: vm.streamQuality)
+            }
             controller.cleanup()
         }
         .onChange(of: scenePhase) { phase in
@@ -125,6 +128,9 @@ struct PlayerScreen: View {
         }
         .onChange(of: vm.loopEnabled) { newLoop in
             controller.loopEnabled = newLoop
+        }
+        .onChange(of: vm.streamQuality) { _ in
+            loadCurrentPage()
         }
         .onChange(of: vm.items.map(\.id)) { _ in
             if vm.items.isEmpty {
@@ -232,11 +238,20 @@ struct PlayerScreen: View {
                         .font(.subheadline)
                         .foregroundColor(ReelTheme.danger)
                         .multilineTextAlignment(.center)
-                    Button("重试播放") {
-                        controller.retry()
+                    HStack(spacing: 16) {
+                        Button("重试播放") {
+                            controller.retry()
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(ReelTheme.accent)
+                        if vm.streamQuality == "orig" {
+                            Button("转码播放 (720p)") {
+                                vm.setStreamQuality("720p")
+                            }
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(ReelTheme.star)
+                        }
                     }
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(ReelTheme.accent)
                 }
                 .padding(16)
                 .background(ReelTheme.surface.opacity(0.92))
@@ -303,6 +318,18 @@ struct PlayerScreen: View {
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Button {
+                        vm.cycleStreamQuality()
+                    } label: {
+                        Text(vm.streamQuality == "orig" ? "原画" : vm.streamQuality)
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(vm.streamQuality == "orig" ? .white : ReelTheme.accent)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                            .background(Color.white.opacity(0.14))
+                            .clipShape(Capsule())
+                    }
 
                     Button {
                         vm.cyclePlaybackSpeed()
@@ -610,12 +637,16 @@ struct PlayerScreen: View {
         guard !vm.items.isEmpty else { return }
         let idx = safeIndex
         let item = vm.items[idx]
+        if controller.activeMediaId > 0 && controller.activeQuality != "orig" && (controller.activeMediaId != item.id || controller.activeQuality != vm.streamQuality) {
+            vm.stopHlsSession(mediaId: controller.activeMediaId, profile: controller.activeQuality)
+        }
         vm.onPlayerPageChanged(idx)
         sliderFraction = 0
         controller.load(
             item: item,
-            url: vm.streamUrl(mediaId: item.id),
-            headers: vm.streamHeaders()
+            url: vm.streamUrl(mediaId: item.id, quality: vm.streamQuality),
+            headers: vm.streamHeaders(),
+            quality: vm.streamQuality
         )
     }
 

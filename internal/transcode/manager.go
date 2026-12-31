@@ -51,14 +51,57 @@ type Manager struct {
 	queue    chan task
 	mu       sync.Mutex
 	active   map[int64]bool
+	hls      *HLSManager
+}
+
+type Capabilities struct {
+	Enabled        bool   `json:"enabled"`
+	HWAccel        string `json:"hwaccel"`
+	VAAPIDevice    string `json:"vaapi_device"`
+	VAAPIAvailable bool   `json:"vaapi_available"`
+	FFmpegFound    bool   `json:"ffmpeg_found"`
+	FFprobeFound   bool   `json:"ffprobe_found"`
 }
 
 func New(db *store.Store, cacheDir string, cfgFn func() *config.Config, absFn func(int64) (string, float64, error), emit func(string, any)) *Manager {
 	db.MarkInterruptedTranscodes(context.Background())
-	return &Manager{db: db, cacheDir: cacheDir, cfgFn: cfgFn, absFn: absFn, emit: emit, queue: make(chan task, 256), active: map[int64]bool{}}
+	return &Manager{
+		db: db, cacheDir: cacheDir, cfgFn: cfgFn, absFn: absFn, emit: emit,
+		queue: make(chan task, 256), active: map[int64]bool{},
+		hls: NewHLSManager(cacheDir, cfgFn, absFn),
+	}
+}
+
+func (m *Manager) HLS() *HLSManager { return m.hls }
+
+func (m *Manager) Capabilities(ctx context.Context) Capabilities {
+	cfg := m.cfgFn().Transcode
+	bin := cfg.FFmpeg
+	if bin == "" {
+		bin = "ffmpeg"
+	}
+	_, ffErr := exec.LookPath(bin)
+	_, fpErr := exec.LookPath(FFprobePath(bin))
+	dev := cfg.VAAPIDevice
+	if dev == "" {
+		dev = "/dev/dri/renderD128"
+	}
+	hw := cfg.HWAccel
+	if hw == "" {
+		hw = "auto"
+	}
+	return Capabilities{
+		Enabled:        cfg.Enabled,
+		HWAccel:        hw,
+		VAAPIDevice:    dev,
+		VAAPIAvailable: ffErr == nil && DetectVAAPI(ctx, bin, dev),
+		FFmpegFound:    ffErr == nil,
+		FFprobeFound:   fpErr == nil,
+	}
 }
 
 func (m *Manager) Start(ctx context.Context) {
+	m.hls.Start(ctx)
 	go func() {
 		running := 0
 		done := make(chan struct{}, 64)
@@ -161,32 +204,74 @@ func (m *Manager) runOne(ctx context.Context, t task) {
 	_ = m.db.UpdateTranscode(ctx, t.id, "running", 0, "", false)
 	m.publish(t.id, t.mediaID, t.profile, "running", 0, "")
 
-	bin := m.cfgFn().Transcode.FFmpeg
+	cfg := m.cfgFn().Transcode
+	bin := cfg.FFmpeg
 	if bin == "" {
 		bin = "ffmpeg"
 	}
-	// Height capped at source height so small videos are never upscaled.
-	scale := fmt.Sprintf("scale=-2:'min(%d\\,ih)':force_original_aspect_ratio=decrease", p.Height)
-	args := []string{
-		"-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-		"-i", t.src, "-map", "0:v:0", "-map", "0:a?",
-		"-vf", scale, "-c:v", "libx264", "-preset", "veryfast", "-crf", p.CRF,
-		"-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k",
-		"-movflags", "+faststart", "-progress", "pipe:1", "-f", "mp4", tmp,
+	probe, _ := ProbeMedia(ctx, bin, t.src)
+	if t.duration <= 0 && probe.Duration > 0 {
+		t.duration = probe.Duration
 	}
+	modes := CandidateHWModes(ctx, cfg.HWAccel, bin, cfg.VAAPIDevice, probe)
+
+	var lastErr error
+	var lastMsg string
+	for _, mode := range modes {
+		_ = os.Remove(tmp)
+		lastMsg, lastErr = m.runOneMode(ctx, t, p, bin, cfg.VAAPIDevice, mode, probe, tmp)
+		if lastErr == nil {
+			break
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	if lastErr != nil {
+		_ = os.Remove(tmp)
+		msg := strings.TrimSpace(lastMsg)
+		if msg == "" {
+			msg = lastErr.Error()
+		}
+		if len(msg) > 1500 {
+			msg = msg[len(msg)-1500:]
+		}
+		_ = m.db.UpdateTranscode(context.Background(), t.id, "failed", 0, msg, true)
+		m.publish(t.id, t.mediaID, t.profile, "failed", 0, msg)
+		return
+	}
+	if err := os.Rename(tmp, t.dst); err != nil {
+		_ = m.db.UpdateTranscode(context.Background(), t.id, "failed", 0, err.Error(), true)
+		return
+	}
+	now := time.Now()
+	_ = os.Chtimes(t.dst, now, now)
+	m.Cleanup()
+	_ = m.db.UpdateTranscode(context.Background(), t.id, "done", 100, "", true)
+	m.publish(t.id, t.mediaID, t.profile, "done", 100, "")
+}
+
+func (m *Manager) runOneMode(ctx context.Context, t task, p Profile, bin, device string, mode HWMode, probe MediaProbe, tmp string) (string, error) {
+	preInput, videoOut := BuildVideoArgs(mode, device, p, probe)
+	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-y"}
+	args = append(args, preInput...)
+	args = append(args, "-i", t.src, "-map", "0:v:0", "-map", "0:a?")
+	args = append(args, videoOut...)
+	args = append(args,
+		"-c:a", "aac", "-b:a", "96k",
+		"-movflags", "+faststart", "-progress", "pipe:1", "-f", "mp4", tmp,
+	)
 	ctxTimeout, cancel := context.WithTimeout(ctx, 6*time.Hour)
 	defer cancel()
 	cmd := exec.CommandContext(ctxTimeout, bin, args...) // #nosec G204 -- binary from operator config, fixed args
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		_ = m.db.UpdateTranscode(context.Background(), t.id, "failed", 0, err.Error(), true)
-		return
+		return "", err
 	}
 	errBuf := &limitedBuffer{limit: 8192}
 	cmd.Stderr = errBuf
 	if err := cmd.Start(); err != nil {
-		_ = m.db.UpdateTranscode(context.Background(), t.id, "failed", 0, err.Error(), true)
-		return
+		return "", err
 	}
 	scanner := bufio.NewScanner(stdout)
 	lastEmit := time.Now()
@@ -215,28 +300,7 @@ func (m *Manager) runOne(ctx context.Context, t task) {
 		}
 	}
 	err = cmd.Wait()
-	if err != nil {
-		_ = os.Remove(tmp)
-		msg := strings.TrimSpace(errBuf.String())
-		if msg == "" {
-			msg = err.Error()
-		}
-		if len(msg) > 1500 {
-			msg = msg[len(msg)-1500:]
-		}
-		_ = m.db.UpdateTranscode(context.Background(), t.id, "failed", 0, msg, true)
-		m.publish(t.id, t.mediaID, t.profile, "failed", 0, msg)
-		return
-	}
-	if err := os.Rename(tmp, t.dst); err != nil {
-		_ = m.db.UpdateTranscode(context.Background(), t.id, "failed", 0, err.Error(), true)
-		return
-	}
-	now := time.Now()
-	_ = os.Chtimes(t.dst, now, now)
-	m.Cleanup()
-	_ = m.db.UpdateTranscode(context.Background(), t.id, "done", 100, "", true)
-	m.publish(t.id, t.mediaID, t.profile, "done", 100, "")
+	return errBuf.String(), err
 }
 
 func (m *Manager) publish(id, mediaID int64, profile, status string, progress float64, errMsg string) {
@@ -262,7 +326,7 @@ func (m *Manager) Cleanup() {
 	var dirs []dirInfo
 	var total int64
 	for _, d := range entries {
-		if !d.IsDir() {
+		if !d.IsDir() || d.Name() == "hls" {
 			continue
 		}
 		p := filepath.Join(m.cacheDir, d.Name())

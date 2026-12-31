@@ -11,9 +11,10 @@ import (
 )
 
 type ServerConfig struct {
-	Listen     string `toml:"listen" json:"listen"`
-	BaseURL    string `toml:"base_url" json:"base_url"`
-	TrustProxy bool   `toml:"trust_proxy" json:"trust_proxy"`
+	Listen      string   `toml:"listen" json:"listen"`
+	BaseURL     string   `toml:"base_url" json:"base_url"`
+	TrustProxy  bool     `toml:"trust_proxy" json:"trust_proxy"`
+	CORSOrigins []string `toml:"cors_origins" json:"cors_origins"`
 }
 
 type AuthConfig struct {
@@ -66,10 +67,13 @@ type UIConfig struct {
 }
 
 type TranscodeConfig struct {
-	Enabled     bool   `toml:"enabled" json:"enabled"`
-	FFmpeg      string `toml:"ffmpeg" json:"ffmpeg"`
-	CacheMaxMB  int    `toml:"cache_max_mb" json:"cache_max_mb"`
-	Concurrency int    `toml:"concurrency" json:"concurrency"`
+	Enabled        bool   `toml:"enabled" json:"enabled"`
+	FFmpeg         string `toml:"ffmpeg" json:"ffmpeg"`
+	CacheMaxMB     int    `toml:"cache_max_mb" json:"cache_max_mb"`
+	Concurrency    int    `toml:"concurrency" json:"concurrency"`
+	HWAccel        string `toml:"hwaccel" json:"hwaccel"`
+	VAAPIDevice    string `toml:"vaapi_device" json:"vaapi_device"`
+	SegmentSeconds int    `toml:"segment_seconds" json:"segment_seconds"`
 }
 
 type Config struct {
@@ -88,7 +92,7 @@ const DefaultTemplate = `{{ .Stars }}星-{{ .Tag }}-{{ .Name }}`
 
 func Default() *Config {
 	return &Config{
-		Server: ServerConfig{Listen: "0.0.0.0:8099", BaseURL: "", TrustProxy: false},
+		Server: ServerConfig{Listen: "0.0.0.0:8099", BaseURL: "", TrustProxy: false, CORSOrigins: []string{}},
 		Auth:   AuthConfig{Username: "admin"},
 		Organize: OrganizeConfig{
 			MinStars: 1, RequireWatched: true, KeepOrganizedInList: true, ConfirmOrganize: true,
@@ -96,7 +100,10 @@ func Default() *Config {
 		Playback:  PlaybackConfig{WatchedThreshold: 0.9, SaveProgress: true, ResetProgressOnUnwatch: true},
 		Scan:      ScanConfig{OnStart: true, Interval: "0"},
 		UI:        UIConfig{ConfirmDelete: true, Theme: "auto"},
-		Transcode: TranscodeConfig{FFmpeg: "ffmpeg", CacheMaxMB: 4096, Concurrency: 1},
+		Transcode: TranscodeConfig{
+			FFmpeg: "ffmpeg", CacheMaxMB: 4096, Concurrency: 1,
+			HWAccel: "auto", VAAPIDevice: "/dev/dri/renderD128", SegmentSeconds: 4,
+		},
 	}
 }
 
@@ -111,6 +118,14 @@ func (c *Config) Normalize() {
 		}
 		c.Server.BaseURL = strings.TrimRight(c.Server.BaseURL, "/")
 	}
+	cleanedOrigins := make([]string, 0, len(c.Server.CORSOrigins))
+	for _, o := range c.Server.CORSOrigins {
+		o = strings.TrimRight(strings.TrimSpace(o), "/")
+		if o != "" {
+			cleanedOrigins = append(cleanedOrigins, o)
+		}
+	}
+	c.Server.CORSOrigins = cleanedOrigins
 	if c.Auth.Username == "" {
 		c.Auth.Username = "admin"
 	}
@@ -155,6 +170,23 @@ func (c *Config) Normalize() {
 	}
 	if c.Transcode.Concurrency <= 0 {
 		c.Transcode.Concurrency = 1
+	}
+	c.Transcode.HWAccel = strings.ToLower(strings.TrimSpace(c.Transcode.HWAccel))
+	if c.Transcode.HWAccel == "" {
+		c.Transcode.HWAccel = "auto"
+	}
+	c.Transcode.VAAPIDevice = strings.TrimSpace(c.Transcode.VAAPIDevice)
+	if c.Transcode.VAAPIDevice == "" {
+		c.Transcode.VAAPIDevice = "/dev/dri/renderD128"
+	}
+	if c.Transcode.SegmentSeconds <= 0 {
+		c.Transcode.SegmentSeconds = 4
+	}
+	if c.Transcode.SegmentSeconds < 2 {
+		c.Transcode.SegmentSeconds = 2
+	}
+	if c.Transcode.SegmentSeconds > 10 {
+		c.Transcode.SegmentSeconds = 10
 	}
 }
 
@@ -240,6 +272,11 @@ func (c *Config) Validate() []string {
 	case "auto", "light", "dark":
 	default:
 		errs = append(errs, "ui.theme 必须是 auto、light 或 dark")
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Transcode.HWAccel)) {
+	case "", "auto", "vaapi", "none":
+	default:
+		errs = append(errs, "transcode.hwaccel 必须是 auto、vaapi 或 none")
 	}
 	return errs
 }

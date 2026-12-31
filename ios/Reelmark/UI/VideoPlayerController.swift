@@ -100,24 +100,33 @@ final class VideoPlayerController: ObservableObject {
         isSeekingExternally = seeking
     }
 
-    func load(item: MediaItem, url: URL?, headers: [String: String]) {
-        guard activeMediaId != item.id else { return }
+    var activeQuality: String = "orig"
+
+    func load(item: MediaItem, url: URL?, headers: [String: String], quality: String = "orig") {
+        guard activeMediaId != item.id || activeQuality != quality else { return }
+        let sameMedia = activeMediaId == item.id
+        let resumeSec = sameMedia ? max(0.0, currentPositionSec) : 0.0
         flushCurrentProgress(ended: false)
         stopAndDetachItem()
 
         activeMediaId = item.id
+        activeQuality = quality
         activeMediaKind = item.kind
         playbackError = nil
         videoCodecHint = nil
         isBuffering = true
-        currentPositionSec = 0.0
-        durationSec = max(0.0, item.duration)
-        liveResolution = item.resolutionText
+        if !sameMedia {
+            currentPositionSec = 0.0
+            durationSec = max(0.0, item.duration)
+            liveResolution = item.resolutionText
+        }
         hasReportedDurationForCurrent = false
         lastLoadedURL = url
         lastHeaders = headers
 
-        if item.position > 2.0 && (item.duration <= 0.0 || item.position < item.duration * 0.95) {
+        if sameMedia && resumeSec > 1.0 {
+            pendingResumePosition = resumeSec
+        } else if !sameMedia && item.position > 2.0 && (item.duration <= 0.0 || item.position < item.duration * 0.95) {
             pendingResumePosition = item.position
         } else {
             pendingResumePosition = 0.0

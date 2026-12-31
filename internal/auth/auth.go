@@ -112,10 +112,16 @@ func (a *Authenticator) Success(ip string) {
 
 // Issue returns a signed session token bound to the current password hash.
 func (a *Authenticator) Issue(username, passwordHash string, ttl time.Duration) string {
-	exp := strconv.FormatInt(time.Now().Add(ttl).Unix(), 10)
-	body := base64.RawURLEncoding.EncodeToString([]byte(username + "\n" + fingerprint(passwordHash) + "\n" + exp))
+	tok, _ := a.IssueWithExpiry(username, passwordHash, ttl)
+	return tok
+}
+
+// IssueWithExpiry returns a signed token and its unix expiration timestamp (seconds).
+func (a *Authenticator) IssueWithExpiry(username, passwordHash string, ttl time.Duration) (string, int64) {
+	exp := time.Now().Add(ttl).Unix()
+	body := base64.RawURLEncoding.EncodeToString([]byte(username + "\n" + fingerprint(passwordHash) + "\n" + strconv.FormatInt(exp, 10)))
 	sig := a.sign(body)
-	return body + "." + sig
+	return body + "." + sig, exp
 }
 
 func (a *Authenticator) Verify(token, username, passwordHash string) bool {

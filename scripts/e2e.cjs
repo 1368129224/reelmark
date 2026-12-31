@@ -363,7 +363,7 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
       await page.waitForSelector('#save-settings-btn');
       await page.waitForSelector('#sources-list input');
       // Focus-triggered inline dropdown on source and target path inputs.
-      const srcInput = page.locator('#sources-list tbody tr').first().locator('input').nth(2);
+      const srcInput = page.locator('#sources-list .cfg-card').first().locator('.path-dropdown-host > input');
       await srcInput.focus();
       await page.waitForSelector('.path-dropdown:not([hidden])');
       await page.waitForFunction(() => document.querySelectorAll('.path-dropdown .dir-item').length > 0);
@@ -373,11 +373,13 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
       assert(await page.evaluate(() => [...document.querySelectorAll('.path-dropdown-host')].every(h => h.querySelectorAll(':scope > .path-dropdown').length === 1)), 'each path input must have exactly one dropdown panel');
       const staticCC = await page.evaluate(async () => (await fetch('/static/settings.js')).headers.get('cache-control'));
       assert((staticCC || '').includes('no-cache'), 'static assets must be served with no-cache: ' + staticCC);
-      const swCode = await (await page.evaluate(async () => await (await fetch('/sw.js')).text()));
-      assert(swCode.includes("reelmark-static-v4") && !swCode.includes('reelmark-shell-v1'), 'service worker must use new network-first cache');
+      const swCode = await page.evaluate(async () => (await fetch('/sw.js')).text());
+      assert(swCode.includes('reelmark-static-v5') && !swCode.includes('reelmark-shell-v1'), 'service worker must use new network-first cache');
+      const v1Info = await page.evaluate(async () => (await fetch('/api/v1/info')).json());
+      assert(v1Info && v1Info.api_version === 'v1' && Array.isArray(v1Info.auth) && v1Info.auth.includes('bearer'), 'v1 info endpoint must advertise bearer auth');
       await srcInput.evaluate(el => el.blur());
       await page.waitForSelector('.path-dropdown[hidden]', { state: 'attached' });
-      const tgtInput = page.locator('#targets-list tbody tr').first().locator('.path-dropdown-host > input');
+      const tgtInput = page.locator('#targets-list .cfg-card').first().locator('.path-dropdown-host > input');
       await tgtInput.focus();
       await page.waitForSelector('.path-dropdown:not([hidden])');
       await tgtInput.fill('.path-dropdown-create-does-not-exist');
@@ -390,9 +392,11 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
       assert(fs.existsSync(path.join(target, '下拉新建目录')), 'dropdown inline mkdir should create folder under current target dir');
       await tgtInput.evaluate(el => el.blur());
 
-      // Settings page target path picker: choose a newly created child directory.
+      // Settings page target path picker: navigate up from the just-chosen subfolder, then create a child directory.
       await page.locator('.target-root-browse').first().click();
       await page.waitForSelector('.pathpicker-modal');
+      await page.locator('.pathpicker-modal button', { hasText: '上一级' }).click();
+      await page.waitForFunction((t) => document.querySelector('.pathpicker-current').textContent.endsWith(t), target);
       await page.fill('.pathpicker-modal .pathpicker-create input', '设置页子目录');
       await page.locator('.pathpicker-modal button', { hasText: '新建并选中' }).last().click();
       await page.waitForFunction(() => document.querySelector('#targets-list .path-dropdown-host > input').value.includes('设置页子目录'));

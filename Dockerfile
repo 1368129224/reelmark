@@ -5,6 +5,8 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd ./cmd
 COPY internal ./internal
+COPY web ./web
+COPY docs ./docs
 ARG VERSION=dev
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/reelmark ./cmd/reelmark
 
@@ -13,7 +15,10 @@ FROM alpine:3.20
 # Build with --build-arg INSTALL_FFMPEG=false for a tiny direct-play-only image.
 ARG INSTALL_FFMPEG=true
 RUN apk add --no-cache ca-certificates tzdata \
-    && if [ "$INSTALL_FFMPEG" = "true" ]; then apk add --no-cache ffmpeg; fi \
+    && if [ "$INSTALL_FFMPEG" = "true" ]; then \
+        apk add --no-cache ffmpeg libva; \
+        if [ "$(uname -m)" = "x86_64" ]; then apk add --no-cache intel-media-driver libva-intel-driver; fi; \
+    fi \
     && mkdir -p /config /data /cache \
     && chown -R 65532:65532 /config /data /cache
 COPY --from=build /out/reelmark /usr/local/bin/reelmark

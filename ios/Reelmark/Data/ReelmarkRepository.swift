@@ -23,6 +23,17 @@ final class ReelmarkRepository {
         client.streamUrl(mediaId: mediaId)
     }
 
+    func hlsUrl(mediaId: Int64, profile: String) -> URL? {
+        client.hlsUrl(mediaId: mediaId, profile: profile)
+    }
+
+    func stopHls(mediaId: Int64, profile: String) async {
+        let _: SimpleOkResponse? = try? await client.request(
+            method: "DELETE",
+            path: "api/v1/media/\(mediaId)/hls/\(profile)"
+        )
+    }
+
     func streamHeaders() -> [String: String] {
         client.authHeaders()
     }

@@ -46,6 +46,7 @@ final class ReelmarkViewModel: ObservableObject {
     @Published var autoAdvanceOnRate: Bool
     @Published var playbackSpeed: Float = 1.0
     @Published var loopEnabled: Bool = false
+    @Published var streamQuality: String = "orig"
     @Published var deletingMediaId: Int64? = nil
 
     // Settings state
@@ -75,8 +76,36 @@ final class ReelmarkViewModel: ObservableObject {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0"
     }
 
-    func streamUrl(mediaId: Int64) -> URL? {
-        repository.streamUrl(mediaId: mediaId)
+    func streamUrl(mediaId: Int64, quality: String? = nil) -> URL? {
+        let q = quality ?? streamQuality
+        if q == "orig" {
+            return repository.streamUrl(mediaId: mediaId)
+        }
+        return repository.hlsUrl(mediaId: mediaId, profile: q)
+    }
+
+    func cycleStreamQuality() {
+        let next: String
+        switch streamQuality {
+        case "orig": next = "720p"
+        case "720p": next = "540p"
+        case "540p": next = "1080p"
+        default: next = "orig"
+        }
+        setStreamQuality(next)
+    }
+
+    func setStreamQuality(_ quality: String) {
+        let normalized = ["orig", "540p", "720p", "1080p"].contains(quality) ? quality : "orig"
+        streamQuality = normalized
+        showToast(normalized == "orig" ? "已切换：原画直连" : "已切换：\(normalized) 实时转码")
+    }
+
+    func stopHlsSession(mediaId: Int64, profile: String) {
+        guard mediaId > 0, profile != "orig" else { return }
+        Task {
+            await repository.stopHls(mediaId: mediaId, profile: profile)
+        }
     }
 
     func streamHeaders() -> [String: String] {

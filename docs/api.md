@@ -4,21 +4,36 @@
 
 ## 约定
 
-- 前缀：`/api`（反代子路径由 `[server] base_url` 决定）。
-- 除 `/api/auth/login` 外，全部接口需要登录会话 cookie；未登录返回 `401 {"error":"unauthorized"}`。
-- 所有**非 GET** 请求需要同源 `Origin` 或 `X-Requested-With: fetch`（CSRF 防护）。
+- 前缀：`/api`（Web 兼容）与 `/api/v1`（推荐 Android / 第三方原生客户端使用）；反代子路径由 `[server] base_url` 决定。
+- 公开接口：`GET /healthz`、`GET /api/info`、`GET /api/openapi.yaml`、`POST /api/auth/login`（`/api/v1/...` 同理）。
+- **双栈认证**：除公开接口外，全部接口均同时接受：
+  1. `Authorization: Bearer <token>`（推荐 Android / 原生 App 与分离前端使用）；
+  2. `Cookie: rm_session=<token>`（浏览器同源默认）。
+  未认证返回 `401 {"error":"unauthorized"}`。
+- **CSRF 与 CORS**：携带 `Authorization: Bearer` 的请求直接跳过同源检查；浏览器 Cookie 写请求要求同源 `Origin` 或命中 `[server] cors_origins` 白名单；命中白名单时自动响应 `OPTIONS` 预检并输出 CORS 头。
+- 完整机器可读契约见 [`openapi.yaml`](openapi.yaml)（运行时也可通过 `GET /api/openapi.yaml` 或 `GET /api/v1/openapi.yaml` 直接拉取）。
 - 响应统一 `Content-Type: application/json; charset=utf-8`；错误形如 `{"error":"..."}`。
 - 时间一律 unix 秒；路径一律 `/` 分隔、相对源根/目标根。
 - 列表接口统一分页：`?page=1&page_size=200`（`page_size` 上限 500），返回 `{items, page, page_size, total}`。
 
-## 认证
+## 发现与认证
 
 | 方法 | 路径 | 请求 | 响应 |
 |---|---|---|---|
-| POST | `/api/auth/login` | `{"username","password"}` | `200 {"ok":true}` + `Set-Cookie: rm_session=...`；`401` 凭据错误；`429` 限速 |
-| POST | `/api/auth/logout` | — | `200 {"ok":true}`（清 cookie） |
-| GET | `/api/auth/me` | — | `200 {"username":"admin"}` |
-| POST | `/api/auth/password` | `{"old","new"}` | `200 {"ok":true}`；`400` 旧密码错/新密码太短（≥8）；写回 config 并注销其它会话 |
+| GET | `/api/info` | —（公开） | `200 {"name":"reelmark","version":"...","api_version":"v1","auth":["cookie","bearer"]}` |
+| GET | `/api/openapi.yaml` | —（公开） | `200` OpenAPI 3.0.3 YAML 契约 |
+| POST | `/api/auth/login` | `{"username","password","ttl_days?":14}`（`ttl_days` 1..90） | `200 {"ok":true,"username","token","token_type":"Bearer","expires_at":...}` + `Set-Cookie: rm_session=...`；`401` 凭据错误；`429` 限速 |
+| POST | `/api/auth/refresh` | `{"ttl_days?":14}` | `200 {"ok":true,"username","token","token_type":"Bearer","expires_at":...}`（同时刷新 Cookie） |
+| POST | `/api/auth/logout` | — | `200 {"ok":true}`（清 Cookie；Bearer 客户端本地丢弃 token） |
+| GET | `/api/auth/me` | — | `200 {"username","version","api_version","auth_method":"bearer\|cookie","ui_theme","capabilities":{...}}` |
+| POST | `/api/auth/password` | `{"old","new"}` | `200 {"ok":true,"token","token_type":"Bearer","expires_at":...}`；`400` 旧密码错/新密码太短（≥8）；写回 config 并注销所有旧 Cookie 与旧 Bearer Token |
+
+## Android 客户端接入建议
+
+1. 配置服务器地址后调用 `GET /api/v1/info` 验证连通性与版本。
+2. 调用 `POST /api/v1/auth/login`（可传 `ttl_days: 30`），安全存储返回的 `token`（如 EncryptedSharedPreferences）。
+3. OkHttp Interceptor 统一附加 `Authorization: Bearer <token>`；`GET/HEAD /api/v1/media/{id}/stream` 与 SSE `/api/v1/events` 均可直接复用同一 OkHttpClient（Media3 / ExoPlayer 使用 `OkHttpDataSource` 即可支持 `Range` 拖动播放）。
+4. 临近 `expires_at` 前调用 `POST /api/v1/auth/refresh` 无感续期。
 
 ## 源与扫描
 
