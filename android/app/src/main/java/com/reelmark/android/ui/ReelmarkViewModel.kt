@@ -3,7 +3,10 @@ package com.reelmark.android.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.reelmark.android.data.AppUpdater
+import com.reelmark.android.data.InstallLaunchResult
 import com.reelmark.android.data.ReelmarkRepository
+import com.reelmark.android.data.UpdateManifest
 import com.reelmark.android.data.api.SavedSession
 import com.reelmark.android.data.api.SessionStore
 import com.reelmark.android.data.model.DirBrowseResponse
@@ -72,6 +75,14 @@ data class ReelmarkUiState(
     val settingsLoading: Boolean = false,
     val settingsSaving: Boolean = false,
     val settingsError: String = "",
+    // App self-update state
+    val updateChecking: Boolean = false,
+    val availableUpdate: UpdateManifest? = null,
+    val showUpdateDialog: Boolean = false,
+    val updateDownloading: Boolean = false,
+    val updateProgress: Float = 0f,
+    val downloadedApkPath: String? = null,
+    val updateError: String = "",
     val toastMessage: String? = null,
 )
 
@@ -138,6 +149,7 @@ class ReelmarkViewModel(
         if (saved.isLoggedIn) {
             bootstrapSession()
         }
+        checkForUpdate(silent = true)
     }
 
     private fun bootstrapSession() {
@@ -973,6 +985,124 @@ class ReelmarkViewModel(
                 }
             }
         }
+    }
+
+    fun checkForUpdate(silent: Boolean = false) {
+        if (_uiState.value.updateChecking || _uiState.value.updateDownloading) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(updateChecking = true, updateError = "") }
+            runCatching { AppUpdater.checkUpdate() }
+                .onSuccess { manifest ->
+                    if (manifest != null) {
+                        _uiState.update {
+                            it.copy(
+                                updateChecking = false,
+                                availableUpdate = manifest,
+                                showUpdateDialog = true,
+                                downloadedApkPath = null,
+                                updateProgress = 0f,
+                            )
+                        }
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                updateChecking = false,
+                                availableUpdate = null,
+                                showUpdateDialog = false,
+                                toastMessage = if (silent) it.toastMessage else "当前已是最新版本",
+                            )
+                        }
+                    }
+                }.onFailure { err ->
+                    val msg = err.message ?: "检查更新失败"
+                    _uiState.update {
+                        it.copy(
+                            updateChecking = false,
+                            updateError = if (silent) "" else msg,
+                            toastMessage = if (silent) it.toastMessage else msg,
+                        )
+                    }
+                }
+        }
+    }
+
+    fun openUpdateDialog() {
+        if (_uiState.value.availableUpdate != null) {
+            _uiState.update { it.copy(showUpdateDialog = true, updateError = "") }
+        } else {
+            checkForUpdate(silent = false)
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        if (!_uiState.value.updateDownloading) {
+            _uiState.update { it.copy(showUpdateDialog = false) }
+        }
+    }
+
+    fun downloadAndInstallUpdate() {
+        val manifest = _uiState.value.availableUpdate ?: return
+        if (_uiState.value.updateDownloading) return
+
+        val existingPath = _uiState.value.downloadedApkPath
+        if (!existingPath.isNullOrBlank()) {
+            val file = java.io.File(existingPath)
+            if (file.exists()) {
+                launchApkInstaller(file)
+                return
+            }
+        }
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    updateDownloading = true,
+                    updateProgress = 0f,
+                    updateError = "",
+                )
+            }
+            runCatching {
+                AppUpdater.downloadApk(
+                    context = getApplication(),
+                    manifest = manifest,
+                    onProgress = { progress ->
+                        _uiState.update { it.copy(updateProgress = progress) }
+                    },
+                )
+            }.onSuccess { apkFile ->
+                _uiState.update {
+                    it.copy(
+                        updateDownloading = false,
+                        updateProgress = 1f,
+                        downloadedApkPath = apkFile.absolutePath,
+                    )
+                }
+                launchApkInstaller(apkFile)
+            }.onFailure { err ->
+                val msg = err.message ?: "下载更新失败"
+                _uiState.update {
+                    it.copy(
+                        updateDownloading = false,
+                        updateError = msg,
+                        toastMessage = msg,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun launchApkInstaller(apkFile: java.io.File) {
+        runCatching { AppUpdater.installApk(getApplication(), apkFile) }
+            .onSuccess { result ->
+                if (result == InstallLaunchResult.NEED_PERMISSION) {
+                    _uiState.update {
+                        it.copy(toastMessage = "请允许安装未知应用，返回后再次点击「立即安装」")
+                    }
+                }
+            }.onFailure { err ->
+                val msg = "调起安装失败：${err.message ?: "未知错误"}"
+                _uiState.update { it.copy(updateError = msg, toastMessage = msg) }
+            }
     }
 
     fun clearToast() {

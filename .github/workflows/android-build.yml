@@ -40,16 +40,45 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon
+          APP_CODE="${GITHUB_RUN_NUMBER}"
+          APP_VER="0.1.${GITHUB_RUN_NUMBER}"
+          ./gradlew :app:testDebugUnitTest :app:assembleDebug \
+            -PversionCode="${APP_CODE}" \
+            -PversionName="${APP_VER}" \
+            --no-daemon
           cp app/build/outputs/apk/debug/app-debug.apk Reelmark-android.apk
-          ls -lh Reelmark-android.apk
-          sha256sum Reelmark-android.apk
+          export SHA256=$(sha256sum Reelmark-android.apk | awk '{print $1}')
+          REPO="${GITHUB_REPOSITORY}"
+          BASE="https://github.com/${REPO}/releases/download/android-latest"
+          export APK_URL="${BASE}/Reelmark-android.apk"
+          python3 -c '
+          import json, os
+          ver = os.environ["APP_VER"]
+          sha = os.environ["SHORT_SHA"][:7]
+          data = {
+              "versionCode": int(os.environ["APP_CODE"]),
+              "versionName": ver,
+              "downloadUrl": os.environ["APK_URL"],
+              "sha256": os.environ["SHA256"],
+              "notes": f"自动构建 v{ver} (commit {sha})",
+          }
+          with open("version.json", "w", encoding="utf-8") as f:
+              json.dump(data, f, ensure_ascii=False, indent=2)
+          '
+          ls -lh Reelmark-android.apk version.json
+          cat version.json
+        env:
+          APP_CODE: ${{ github.run_number }}
+          APP_VER: 0.1.${{ github.run_number }}
+          SHORT_SHA: ${{ github.sha }}
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: Reelmark-android-apk
-          path: android/Reelmark-android.apk
+          path: |
+            android/Reelmark-android.apk
+            android/version.json
           retention-days: 30
 
       - name: Publish latest APK to Release
@@ -71,10 +100,10 @@ jobs:
               --title "Reelmark Android Latest (v${APP_VER})" \
               --notes "$NOTES"
             gh release upload "$TAG" \
-              android/Reelmark-android.apk --clobber
+              android/Reelmark-android.apk android/version.json --clobber
           else
             gh release create "$TAG" \
-              android/Reelmark-android.apk \
+              android/Reelmark-android.apk android/version.json \
               --target "${GITHUB_SHA}" \
               --title "Reelmark Android Latest (v${APP_VER})" \
               --notes "$NOTES"

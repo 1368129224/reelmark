@@ -32,6 +32,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
@@ -93,6 +94,8 @@ fun SettingsScreen(
     onBrowseDirs: suspend (String) -> Result<DirBrowseResponse>,
     onMkdirDir: suspend (String, String) -> Result<DirMkdirResponse>,
     onSaveServerSettings: (OrganizeConfigDto, PlaybackConfigDto) -> Unit,
+    onCheckUpdate: () -> Unit,
+    onDownloadInstallUpdate: () -> Unit,
     onLogout: () -> Unit,
     onClearToast: () -> Unit,
 ) {
@@ -256,7 +259,57 @@ fun SettingsScreen(
                 SettingsSectionCard(title = "连接与客户端") {
                     InfoLine(label = "服务器", value = state.serverUrl)
                     InfoLine(label = "当前账号", value = state.username)
-                    InfoLine(label = "客户端版本", value = "v${BuildConfig.VERSION_NAME}")
+                    InfoLine(
+                        label = "客户端版本",
+                        value = "v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
+                    )
+                    if (state.updateDownloading) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "正在下载新版本 ${(state.updateProgress * 100).roundToInt()}%…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ReelAccent,
+                            )
+                            LinearProgressIndicator(
+                                progress = { state.updateProgress.coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth(),
+                                color = ReelAccent,
+                            )
+                        }
+                    } else {
+                        val upd = state.availableUpdate
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = onCheckUpdate,
+                                enabled = !state.updateChecking,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(if (state.updateChecking) "检查中…" else "检查更新")
+                            }
+                            if (upd != null) {
+                                Button(
+                                    onClick = onDownloadInstallUpdate,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(
+                                        if (state.downloadedApkPath != null) {
+                                            "立即安装 v${upd.versionName}"
+                                        } else {
+                                            "更新 v${upd.versionName}"
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (state.updateError.isNotBlank()) {
+                        Text(state.updateError, color = ReelDanger, style = MaterialTheme.typography.bodySmall)
+                    }
                     HorizontalDivider(color = ReelSurfaceVariant)
                     SwitchRow(
                         title = "打分后自动切下一条",
