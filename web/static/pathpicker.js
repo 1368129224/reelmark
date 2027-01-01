@@ -32,7 +32,7 @@
     const modal = el('div', { class: 'modal pathpicker-modal', role: 'dialog', 'aria-modal': 'true' }, [
       el('div', { class: 'section-title' }, [
         el('h2', { text: opts.title || '选择目录' }),
-        el('button', { type: 'button', class: 'ghost small', text: '✕', title: '关闭', onclick: () => close() }),
+        el('button', { type: 'button', class: 'ghost small', text: '✕', title: '关闭 (Esc)', onclick: () => close() }),
       ]),
       crumbBox,
       curPath,
@@ -60,7 +60,12 @@
       backdrop.remove();
       document.removeEventListener('keydown', onKey);
     }
-    function onKey(e) { if (e.key === 'Escape') close(); }
+    function onKey(e) {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        close();
+      }
+    }
     document.addEventListener('keydown', onKey);
 
     function resultFor(p, absP) {
@@ -102,6 +107,7 @@
         upBtn.disabled = !rel;
         upBtn.onclick = () => { rel = data.parent || ''; load(); };
       }
+      chooseCurBtn.disabled = false;
       chooseCurBtn.onclick = () => resultFor(data.path, data.abs_path);
     }
 
@@ -109,7 +115,7 @@
       const box = clear(listBox);
       const dirs = data.dirs || [];
       if (!dirs.length) {
-        box.append(el('p', { class: 'muted', text: '当前目录下没有子文件夹，可直接选择当前目录或在上方新建。' }));
+        box.append(el('p', { class: 'muted', style: 'padding:.6rem', text: '当前目录下没有子文件夹，可直接点「选择当前目录」或在上方新建。' }));
       }
       for (const d of dirs) {
         const enter = () => {
@@ -122,11 +128,11 @@
             type: 'button',
             class: 'dir-name-btn',
             text: `📁 ${d.name}`,
-            title: d.host_path ? `宿主机：${d.host_path}` : `进入 ${d.name}`,
+            title: d.host_path ? `点击进入子目录 · 宿主机：${d.host_path}` : `点击进入 ${d.name}`,
             onclick: enter,
           }),
           el('div', { style: 'display:flex;gap:.35rem' }, [
-            el('button', { type: 'button', class: 'ghost small', text: '进入', onclick: enter }),
+            el('button', { type: 'button', class: 'ghost small', text: '进入 ›', onclick: enter }),
             el('button', { type: 'button', class: 'small', text: '选择', onclick: () => resultFor(d.path, d.abs_path) }),
           ]),
         ]));
@@ -146,17 +152,20 @@
         clear(crumbBox);
         curPath.textContent = useDirsAPI ? `容器路径：${currentRoot}` : '';
         hostPath.hidden = true;
+        chooseCurBtn.disabled = true;
         errBox.textContent = e.message;
-        const actions = el('div', { class: 'toolbar' });
+        const actions = el('div', { class: 'toolbar', style: 'padding:.4rem' });
         if (useDirsAPI) {
           const parent = parentAbsPath(currentRoot);
+          upBtn.disabled = !parent;
+          upBtn.onclick = () => { if (parent) { currentRoot = parent; rel = ''; load(); } };
           if (parent) {
-            actions.append(el('button', { type: 'button', class: 'ghost small', text: `返回上级 (${parent})`, onclick: () => { currentRoot = parent; rel = ''; load(); } }));
+            actions.append(el('button', { type: 'button', class: 'ghost small', text: `↑ 返回上级 (${parent})`, onclick: () => { currentRoot = parent; rel = ''; load(); } }));
           }
           actions.append(el('button', {
             type: 'button',
             class: 'small',
-            text: '创建该目录',
+            text: '立即创建该目录',
             onclick: async () => {
               const p = parentAbsPath(currentRoot);
               const leaf = currentRoot.split('/').filter(Boolean).pop() || '';
@@ -168,10 +177,11 @@
             },
           }));
         } else {
+          upBtn.disabled = !rel;
           actions.append(el('button', {
             type: 'button',
             class: 'small',
-            text: '创建该目录',
+            text: '立即创建该目录',
             onclick: async () => {
               try {
                 await api(`/api/targets/${encodeURIComponent(opts.targetId)}/mkdir`, { method: 'POST', body: { subdir: rel } });
@@ -202,7 +212,10 @@
     newInput.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); createBtn.click(); } });
 
     load();
-    setTimeout(() => newInput.focus(), 30);
+    // Avoid popping up mobile virtual keyboard automatically over the folder list on touch devices.
+    if (window.matchMedia && window.matchMedia('(pointer: fine)').matches) {
+      setTimeout(() => chooseCurBtn.focus(), 30);
+    }
   }
 
   window.RMPathPicker = { open };

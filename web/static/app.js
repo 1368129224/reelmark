@@ -5,11 +5,22 @@
   const base = apiClient ? apiClient.apiBase : (body.dataset.base || '');
   const appBase = apiClient ? apiClient.appBase : base;
   const $ = (id) => document.getElementById(id);
+
   const state = {
-    sources: [], targets: [], items: [], dirs: [], source: localStorage.getItem('rm.source') || '',
-    dir: '', q: '', filter: '', sort: 'name', order: 'asc', page: 1, pageSize: 200, total: 0,
-    current: null, checked: new Set(), lastProgressSent: 0, scanning: false, orgMetaTimer: null, selectMode: false, lastCheckedId: null, focusIdx: -1,
+    sources: [], targets: [], tags: [], items: [], dirs: [],
+    source: localStorage.getItem('rm.source') || '',
+    dir: '', q: '', filter: '', sort: 'name', order: 'asc',
+    page: 1, pageSize: 200, total: 0,
+    view: localStorage.getItem('rm.view') || 'list', // 'list' | 'grid'
+    zoom: Math.min(3, Math.max(0, Number(localStorage.getItem('rm.zoom') || '1') || 1)),
+    theater: localStorage.getItem('rm.theater') === '1',
+    gallery: localStorage.getItem('rm.gallery') === '1',
+    current: null, checked: new Set(),
+    lastProgressSent: 0, scanning: false, organizing: false,
+    orgMetaTimer: null, selectMode: false, lastCheckedId: null, focusIdx: -1,
+    caps: {},
   };
+
   const prefs = JSON.parse(localStorage.getItem('rm.prefs') || '{}');
   if (prefs.sort) { state.sort = prefs.sort; state.order = prefs.order || 'asc'; }
 
@@ -29,12 +40,18 @@
     return n;
   }
   function clear(n) { while (n && n.firstChild) n.removeChild(n.firstChild); return n; }
+
   let toastTimer = null;
-  function toast(msg, bad = false) {
+  function toast(msg, bad = false, duration = 3500) {
     const t = $('toast'); if (!t) return;
-    t.textContent = msg; t.hidden = false; t.style.borderColor = bad ? 'var(--danger)' : '';
-    clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, 3500);
+    t.textContent = msg;
+    t.hidden = false;
+    t.classList.toggle('is-bad', !!bad);
+    t.style.borderColor = bad ? 'var(--danger)' : '';
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { t.hidden = true; }, duration);
   }
+
   async function api(path, opts = {}) {
     if (apiClient) return apiClient.request(path, opts);
     const o = Object.assign({ credentials: 'same-origin' }, opts);
@@ -49,42 +66,64 @@
       throw new Error('请先登录');
     }
     if (!r.ok) {
-      const msg = parsed && data.error ? data.error : (r.status === 401 || r.redirected ? '网关登录已过期，请刷新页面重新登录' : 'HTTP ' + r.status);
+      const msg = parsed && data.error ? data.error : 'HTTP ' + r.status;
       const err = new Error(msg); err.data = parsed ? data : {}; err.status = r.status; throw err;
     }
-    if (r.redirected || !parsed) throw new Error('接口返回了非 JSON 内容（可能网关会话已过期），请刷新页面重试');
     return data;
   }
-  function fmtSize(n) { if (!n) return '0 B'; const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; } return n.toFixed(i ? 1 : 0) + ' ' + u[i]; }
-  function fmtTime(sec) { sec = Math.floor(sec || 0); return String(Math.floor(sec / 60)).padStart(2, '0') + ':' + String(sec % 60).padStart(2, '0'); }
+
+  function fmtSize(n) {
+    if (!n) return '0 B';
+    const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let i = 0;
+    while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+    return n.toFixed(i ? 1 : 0) + ' ' + u[i];
+  }
+  function fmtTime(sec) {
+    sec = Math.floor(sec || 0);
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const s = sec % 60;
+    if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
   function deriveTitle(name) {
-    const stem = name.replace(/\.[^.]+$/, '').trim();
-    let s = stem.replace(/^-?\d+_\d+_(?:\d+_?)?/, '').trim();
+    const stem = (name || '').replace(/\.[^.]+$/, '').trim();
+    const s = stem.replace(/^-?\d+_\d+_(?:\d+_?)?/, '').trim();
     const short = s.replace(/\s*\(\d+\)$/, '').trim();
     return short || s || stem || '未命名';
   }
-  function defaultTag(rel) { const p = rel.split('/'); return p.length > 1 ? p[p.length - 2] : '未分类'; }
+  function defaultTag(rel) { const p = (rel || '').split('/'); return p.length > 1 ? p[p.length - 2] : '未分类'; }
   function savePrefs() {
     localStorage.setItem('rm.prefs', JSON.stringify({ sort: state.sort, order: state.order }));
     localStorage.setItem('rm.source', state.source);
   }
+  function thumbURL(item) {
+    if (apiClient && apiClient.thumbURL) return apiClient.thumbURL(item.id, item.mtime);
+    return `${base}/api/media/${item.id}/thumb?v=${encodeURIComponent(String(item.mtime || 0))}`;
+  }
+  function streamURL(id, q = '') {
+    if (apiClient && apiClient.streamURL) return apiClient.streamURL(id, q);
+    return `${base}/api/media/${id}/stream${q ? (q.startsWith('?') ? q : '?' + q) : ''}`;
+  }
 
   let serverTheme = body.dataset.theme || 'auto';
-  function applyTheme() {
-    const pref = localStorage.getItem('rm.theme') || serverTheme || 'auto';
+  function applyTheme(override) {
+    const pref = override || localStorage.getItem('rm.theme') || serverTheme || 'auto';
     const dark = pref === 'dark' || (pref === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
     body.classList.toggle('dark', dark);
     if ($('theme-btn')) $('theme-btn').textContent = dark ? '☀️' : '🌙';
   }
   if ($('theme-btn')) $('theme-btn').onclick = () => {
-    body.classList.toggle('dark');
-    localStorage.setItem('rm.theme', body.classList.contains('dark') ? 'dark' : 'light');
-    applyTheme();
+    const next = body.classList.contains('dark') ? 'light' : 'dark';
+    localStorage.setItem('rm.theme', next);
+    applyTheme(next);
   };
   applyTheme();
-  if (!localStorage.getItem('rm.theme') && !location.pathname.endsWith('/login')) {
+  if (!location.pathname.endsWith('/login')) {
     api('/api/auth/me').then(me => {
-      if (me && me.ui_theme) { serverTheme = me.ui_theme; applyTheme(); }
+      if (me && me.capabilities) state.caps = me.capabilities;
+      if (me && me.ui_theme && !localStorage.getItem('rm.theme')) { serverTheme = me.ui_theme; applyTheme(); }
     }).catch(() => {});
   }
 
@@ -93,6 +132,51 @@
     else await api('/api/auth/logout', { method: 'POST' });
     location.pathname = `${appBase}/login`;
   };
+
+  // Global SSE connection for real-time scan & organize progress across pages.
+  let sseSource = null;
+  let sseHandlers = { scan: [], organize: [], transcode: [] };
+  function onSSE(eventName, fn) {
+    if (!sseHandlers[eventName]) sseHandlers[eventName] = [];
+    sseHandlers[eventName].push(fn);
+  }
+  function updateGlobalScanBadge(st) {
+    const badge = $('global-scan-badge');
+    const scanBtn = $('scan-btn');
+    const statusEl = $('scan-status');
+    if (st && st.running) {
+      const txt = `扫描中 ${st.seen || 0}…`;
+      if (badge) { badge.textContent = txt; badge.hidden = false; }
+      if (scanBtn) { scanBtn.disabled = true; scanBtn.textContent = '扫描中…'; }
+      if (statusEl) statusEl.textContent = txt;
+    } else {
+      if (badge) badge.hidden = true;
+      if (scanBtn) { scanBtn.disabled = false; scanBtn.textContent = '扫描'; }
+      if (statusEl) statusEl.textContent = (st && st.error) ? st.error : '';
+    }
+  }
+  function startSSE() {
+    if (sseSource || location.pathname.endsWith('/login') || !apiClient || !apiClient.openEvents) return;
+    sseSource = apiClient.openEvents({
+      scan: (st) => {
+        const wasRunning = state.scanning;
+        state.scanning = !!st.running;
+        updateGlobalScanBadge(st);
+        for (const fn of sseHandlers.scan) fn(st, wasRunning);
+        if (wasRunning && !st.running && $('file-list')) {
+          loadSources().then(() => loadBrowse()).catch(() => {});
+          loadTags().catch(() => {});
+        }
+      },
+      organize: (ev) => {
+        for (const fn of sseHandlers.organize) fn(ev);
+      },
+      transcode: (ev) => {
+        for (const fn of sseHandlers.transcode) fn(ev);
+      },
+    });
+  }
+  startSSE();
 
   function targetSubdirMap() {
     try { return JSON.parse(localStorage.getItem('rm.targetSubdirs') || '{}') || {}; } catch { return {}; }
@@ -111,14 +195,56 @@
     $('org-subdir').value = Object.prototype.hasOwnProperty.call(map, tid) ? map[tid] : (localStorage.getItem('rm.subdir') || '');
   }
 
+  async function loadTags() {
+    try {
+      const q = state.source ? `?source=${encodeURIComponent(state.source)}&limit=60` : '?limit=60';
+      const data = await api('/api/tags' + q);
+      state.tags = data.items || [];
+      const dl = $('tag-suggestions');
+      if (dl) {
+        clear(dl);
+        for (const t of state.tags) dl.appendChild(el('option', { value: t.tag }));
+      }
+      renderQuickTagChips();
+    } catch { /* ignore */ }
+  }
+
+  function renderQuickTagChips() {
+    const box = $('quick-tag-chips');
+    if (!box) return;
+    clear(box);
+    const top = state.tags.slice(0, 10);
+    if (!top.length) { box.hidden = true; return; }
+    box.hidden = false;
+    box.appendChild(el('span', { class: 'muted quick-tag-lbl', text: '常用分类：' }));
+    const curTag = $('org-tag') ? $('org-tag').value.trim() : '';
+    for (const t of top) {
+      box.appendChild(el('button', {
+        type: 'button',
+        class: 'cfg-chip' + (curTag === t.tag ? ' active' : ''),
+        text: `${t.tag} (${t.count})`,
+        onclick: () => {
+          if (!$('org-tag')) return;
+          $('org-tag').value = t.tag;
+          updatePreview();
+          if (state.current) saveOrgMetaNow($('org-meta-save'));
+          renderQuickTagChips();
+        },
+      }));
+    }
+  }
+
   async function loadSources() {
     const sources = await api('/api/sources');
     state.sources = sources;
-    const sel = $('source-select'); clear(sel);
-    const enabled = sources.filter(s => s.enabled);
-    for (const s of enabled) sel.appendChild(el('option', { value: s.id, text: s.name + ' (' + s.total + ')', selected: s.id === state.source }));
-    if (!state.source || !enabled.some(s => s.id === state.source)) state.source = enabled.length ? enabled[0].id : '';
-    sel.value = state.source;
+    const sel = $('source-select');
+    if (sel) {
+      clear(sel);
+      const enabled = sources.filter(s => s.enabled);
+      for (const s of enabled) sel.appendChild(el('option', { value: s.id, text: `${s.name} (${s.total})`, selected: s.id === state.source }));
+      if (!state.source || !enabled.some(s => s.id === state.source)) state.source = enabled.length ? enabled[0].id : '';
+      sel.value = state.source;
+    }
     try { state.targets = await api('/api/targets'); } catch { state.targets = []; }
     const tsel = $('org-target');
     if (tsel) {
@@ -128,31 +254,61 @@
       if (savedTarget && state.targets.some(t => t.id === savedTarget)) tsel.value = savedTarget;
       restoreWorkspaceTargetSubdir();
     }
+    updateOrganizeNavLink();
+  }
+
+  function updateOrganizeNavLink() {
+    const link = $('nav-organize-link');
+    if (!link || !state.source) return;
+    const qs = new URLSearchParams();
+    if (state.source) qs.set('source', state.source);
+    if (state.dir) qs.set('dir', state.dir);
+    link.href = `./organize?${qs.toString()}`;
   }
 
   async function loadBrowse(resetPage = false) {
     if (resetPage) state.page = 1;
-    const params = new URLSearchParams({ source: state.source, path: state.dir, q: state.q, filter: state.filter, sort: state.sort, dir: state.order, page: String(state.page), page_size: String(state.pageSize) });
+    const params = new URLSearchParams({
+      source: state.source, path: state.dir, q: state.q, filter: state.filter,
+      sort: state.sort, dir: state.order, page: String(state.page), page_size: String(state.pageSize),
+    });
     const data = await api('/api/browse?' + params.toString());
     state.items = data.items || [];
     state.dirs = data.dirs || [];
     state.total = data.total || 0;
-    renderBreadcrumb(data.breadcrumb || []); renderList(); updateBatchBar();
+    // Sync state.current with latest server fields if still on this page.
+    if (state.current) {
+      const fresh = state.items.find(i => i.id === state.current.id);
+      if (fresh) {
+        fresh._nativeW = state.current._nativeW;
+        fresh._nativeH = state.current._nativeH;
+        state.current = fresh;
+        updatePlayerButtons();
+        updatePlayerRating();
+      }
+    }
+    renderBreadcrumb(data.breadcrumb || []);
+    renderList();
+    updateBatchBar();
+    updateOrganizeNavLink();
   }
 
   function renderBreadcrumb(crumbs) {
     const nav = clear($('breadcrumb'));
     nav.appendChild(el('button', { text: '根目录', onclick: () => goDir('') }));
-    let acc = '';
     for (let i = 0; i < crumbs.length; i++) {
-      acc = acc ? acc + '/' + crumbs[i].split('/').pop() : crumbs[i];
       const label = crumbs[i].split('/').pop();
       nav.appendChild(el('span', { text: ' / ' }));
       if (i === crumbs.length - 1) nav.appendChild(el('span', { text: label }));
       else nav.appendChild(el('button', { text: label, onclick: () => goDir(crumbs[i]) }));
     }
   }
-  function goDir(d) { state.dir = d; state.page = 1; state.checked.clear(); $('search-input').value = ''; state.q = ''; loadBrowse().catch(e => toast(e.message, true)); }
+  function goDir(d) {
+    state.dir = d; state.page = 1; state.checked.clear();
+    if ($('search-input')) $('search-input').value = '';
+    state.q = '';
+    loadBrowse().catch(e => toast(e.message, true));
+  }
 
   function starsNode(rating, onRate, big = false) {
     const wrap = el('span', { class: 'stars' + (big ? ' big' : '') });
@@ -165,81 +321,226 @@
     return wrap;
   }
 
+  function applyWorkspaceLayout() {
+    const ws = $('workspace');
+    if (!ws) return;
+    ws.classList.toggle('theater-mode', state.theater);
+    ws.classList.toggle('gallery-mode', !state.theater && state.gallery);
+    const fl = $('file-list');
+    if (fl) {
+      fl.classList.toggle('grid-view', state.view === 'grid');
+      fl.dataset.zoom = String(state.zoom);
+    }
+    if ($('view-list-btn')) $('view-list-btn').classList.toggle('active', state.view === 'list');
+    if ($('view-grid-btn')) $('view-grid-btn').classList.toggle('active', state.view === 'grid');
+    if ($('zoom-controls')) $('zoom-controls').hidden = state.view !== 'grid';
+    if ($('zoom-out-btn')) $('zoom-out-btn').disabled = state.zoom <= 0;
+    if ($('zoom-in-btn')) $('zoom-in-btn').disabled = state.zoom >= 3;
+    if ($('theater-btn')) $('theater-btn').classList.toggle('active', state.theater);
+    if ($('gallery-expand-btn')) $('gallery-expand-btn').classList.toggle('active', state.gallery);
+    setTimeout(updateVideoFit, 60);
+  }
+
+  function setView(v) {
+    state.view = v === 'grid' ? 'grid' : 'list';
+    localStorage.setItem('rm.view', state.view);
+    applyWorkspaceLayout();
+    renderList();
+  }
+  function setZoom(z) {
+    state.zoom = Math.min(3, Math.max(0, z));
+    localStorage.setItem('rm.zoom', String(state.zoom));
+    applyWorkspaceLayout();
+  }
+  function toggleTheater() {
+    state.theater = !state.theater;
+    localStorage.setItem('rm.theater', state.theater ? '1' : '0');
+    applyWorkspaceLayout();
+  }
+  function toggleGallery() {
+    state.theater = false;
+    state.gallery = !state.gallery;
+    localStorage.setItem('rm.theater', '0');
+    localStorage.setItem('rm.gallery', state.gallery ? '1' : '0');
+    if (state.gallery && state.view !== 'grid') {
+      state.view = 'grid';
+      localStorage.setItem('rm.view', 'grid');
+    }
+    applyWorkspaceLayout();
+    renderList();
+  }
+
+  function watchPct(item) {
+    if (!item || !item.duration || item.duration <= 0 || !item.position || item.position <= 0) return 0;
+    return Math.min(100, Math.max(1, Math.round((item.position / item.duration) * 100)));
+  }
+
+  function watchedTag(item) {
+    if (item.watched) return el('button', { type: 'button', class: 'tag ok', text: '已看' });
+    if (item.position > 0) {
+      const pct = watchPct(item);
+      return el('button', { type: 'button', class: 'tag warn', text: pct > 0 ? `在看 ${pct}%` : '在看' });
+    }
+    return el('button', { type: 'button', class: 'tag', text: '未看' });
+  }
+
+  function buildGridCard(item, rowIdx) {
+    const cb = el('input', { type: 'checkbox', class: 'card-check', 'aria-label': '选择 ' + item.name, checked: state.checked.has(item.id) });
+    cb.addEventListener('click', (e) => { e.stopPropagation(); toggleChecked(item, e.shiftKey, cb.checked); });
+
+    const mediaBox = el('div', { class: 'card-thumb-wrap' });
+    if (item.kind === 'video') {
+      const img = el('img', {
+        class: 'card-thumb-img',
+        src: thumbURL(item),
+        alt: item.name,
+        loading: 'lazy',
+        decoding: 'async',
+      });
+      img.addEventListener('error', () => { img.hidden = true; mediaBox.classList.add('no-thumb'); });
+      img.addEventListener('load', () => {
+        if (img.naturalHeight > img.naturalWidth * 1.1) img.classList.add('portrait');
+      });
+      mediaBox.appendChild(img);
+    } else {
+      mediaBox.classList.add('no-thumb', 'is-audio');
+      mediaBox.appendChild(el('span', { class: 'card-fallback-icon', text: '🎵' }));
+    }
+
+    // Stash-style corner overlays: resolution top-left, rating top-right, duration bottom-right, resume bar bottom.
+    if (item.width && item.height) {
+      const resLabel = item.height >= 2160 ? '4K' : (item.height >= 1080 ? '1080p' : `${item.height}p`);
+      mediaBox.appendChild(el('span', { class: 'card-overlay tl', text: resLabel }));
+    }
+    if (item.rating > 0) {
+      mediaBox.appendChild(el('span', { class: 'card-overlay tr star-pill', text: `★ ${item.rating}` }));
+    }
+    if (item.duration > 0) {
+      mediaBox.appendChild(el('span', { class: 'card-overlay br', text: fmtTime(item.duration) }));
+    }
+    if (item.organized) {
+      mediaBox.appendChild(el('span', { class: 'card-overlay bl org-pill', text: '已整理' }));
+    } else if (item.watched) {
+      mediaBox.appendChild(el('span', { class: 'card-overlay bl ok-pill', text: '已看' }));
+    }
+    const pct = watchPct(item);
+    if (!item.watched && pct > 0) {
+      mediaBox.appendChild(el('div', { class: 'card-progress-track', title: `已播放 ${pct}%` }, [
+        el('div', { class: 'card-progress-fill', style: `width:${pct}%` }),
+      ]));
+    }
+    const playBtn = el('button', { type: 'button', class: 'play-ind card-play-ind', text: '▶', title: '播放此媒体', 'aria-label': '播放 ' + item.name });
+    playBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (isDragGesture(e)) return;
+      if (state.current && state.current.id === item.id) togglePlay(); else selectMedia(item, true);
+    });
+    mediaBox.appendChild(cb);
+    mediaBox.appendChild(playBtn);
+
+    const sub = el('div', { class: 'file-sub' }, [el('span', { text: fmtSize(item.size) })]);
+    if (item.org_tag) sub.appendChild(el('span', { class: 'tag cat-tag', text: item.org_tag }));
+    if (item.title && item.title !== '未命名' && item.title !== deriveTitle(item.name)) {
+      sub.appendChild(el('span', { class: 'tag saved-name-tag', text: '名称：' + item.title }));
+    }
+    if (item.status === 'missing') sub.appendChild(el('span', { class: 'tag warn', text: '缺失' }));
+
+    const footer = el('div', { class: 'card-foot' }, [
+      el('div', { class: 'file-title', text: item.name, title: item.rel_path }),
+      sub,
+      el('div', { class: 'card-stars-row' }, [
+        starsNode(item.rating, (s) => rateItem(item, s)),
+        (() => { const t = watchedTag(item); t.onclick = (e) => { e.stopPropagation(); toggleWatched(item); }; return t; })(),
+      ]),
+    ]);
+
+    const cls = 'file-row file-item media-card'
+      + (state.current && state.current.id === item.id ? ' active' : '')
+      + (state.checked.has(item.id) ? ' picked' : '')
+      + (state.selectMode && state.focusIdx === rowIdx ? ' kbd-focus' : '');
+
+    return el('div', {
+      class: cls, role: 'listitem', 'data-id': item.id,
+      onclick: (e) => onRowClick(item, e),
+      ondblclick: (e) => { e.stopPropagation(); onRowDblClick(item); },
+    }, [mediaBox, footer]);
+  }
+
   function renderList() {
     const box = clear($('file-list'));
-    $('list-summary').textContent = state.items.length + '/' + state.total + ' 个';
+    if (!box) return;
+    $('list-summary').textContent = `${state.items.length}/${state.total} 个`;
     for (const d of state.dirs) {
       const label = d.split('/').pop();
       box.appendChild(el('div', { class: 'file-row dir-row', role: 'listitem', onclick: () => goDir(d) }, [
-        el('span', { text: '📁' }), el('div', { class: 'file-main' }, [el('div', { class: 'file-title', text: label })]), el('span', { text: '›', class: 'muted' }),
+        el('span', { text: '📁' }),
+        el('div', { class: 'file-main' }, [el('div', { class: 'file-title', text: label })]),
+        el('span', { text: '›', class: 'muted' }),
       ]));
     }
-    if (!state.items.length && !state.dirs.length) box.appendChild(el('div', { class: 'empty-stage', text: state.source ? '目录为空' : '尚未配置源路径，请到「设置」添加' }));
+    if (!state.items.length && !state.dirs.length) {
+      box.appendChild(el('div', { class: 'empty-stage', text: state.source ? '当前筛选下没有媒体项' : '尚未配置来源目录，请到「设置」添加' }));
+    }
     if (state.focusIdx >= state.items.length) state.focusIdx = state.items.length ? state.items.length - 1 : -1;
+
     let rowIdx = -1;
     for (const item of state.items) {
       rowIdx++;
+      if (state.view === 'grid') {
+        box.appendChild(buildGridCard(item, rowIdx));
+        continue;
+      }
       const cb = el('input', { type: 'checkbox', 'aria-label': '选择 ' + item.name, checked: state.checked.has(item.id) });
       cb.addEventListener('click', (e) => { e.stopPropagation(); toggleChecked(item, e.shiftKey, cb.checked); });
-      const sub = el('div', { class: 'file-sub' }, [
-        el('span', { text: fmtSize(item.size) }),
-      ]);
+      const sub = el('div', { class: 'file-sub' }, [el('span', { text: fmtSize(item.size) })]);
       if (item.org_tag) sub.appendChild(el('span', { class: 'tag cat-tag', text: '分类：' + item.org_tag, title: '已保存分类' }));
       if (item.title && item.title !== '未命名' && item.title !== deriveTitle(item.name)) {
-        sub.appendChild(el('span', { class: 'tag saved-name-tag', text: '名称：' + item.title, title: '已保存名称' }));
+        sub.appendChild(el('span', { class: 'tag saved-name-tag', text: '名称：' + item.title, title: '已保存标题' }));
       }
       if (item.duration) sub.appendChild(el('span', { text: fmtTime(item.duration) }));
+      if (item.width && item.height) sub.appendChild(el('span', { text: `${item.height}p` }));
       const tag = watchedTag(item);
+      tag.onclick = (e) => { e.stopPropagation(); toggleWatched(item); };
       sub.appendChild(tag);
       if (item.organized) sub.appendChild(el('span', { class: 'tag', text: '已整理' }));
       if (item.status === 'missing') sub.appendChild(el('span', { class: 'tag warn', text: '缺失' }));
-      tag.onclick = (e) => { e.stopPropagation(); toggleWatched(item); };
-      // Explicit play/pause control: never required, but removes any guesswork about what a click does.
-      const playBtn = el('button', { type: 'button', class: 'play-ind', text: '▶', title: '播放此文件', 'aria-label': '播放 ' + item.name });
+      const playBtn = el('button', { type: 'button', class: 'play-ind', text: '▶', title: '播放此媒体', 'aria-label': '播放 ' + item.name });
       playBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         if (isDragGesture(e)) return;
         if (state.current && state.current.id === item.id) togglePlay(); else selectMedia(item, true);
       });
-      const kids = [
-        cb,
-        el('div', { class: 'file-main' }, [el('div', { class: 'file-title', text: item.name, title: item.rel_path }), sub]),
-        el('div', { class: 'row-actions' }, [playBtn, starsNode(item.rating, (s) => rateItem(item, s))]),
-      ];
       const cls = 'file-row file-item'
         + (state.current && state.current.id === item.id ? ' active' : '')
         + (state.checked.has(item.id) ? ' picked' : '')
         + (state.selectMode && state.focusIdx === rowIdx ? ' kbd-focus' : '');
-      const row = el('div', {
+      box.appendChild(el('div', {
         class: cls, role: 'listitem', 'data-id': item.id,
         onclick: (e) => onRowClick(item, e),
         ondblclick: (e) => { e.stopPropagation(); onRowDblClick(item); },
-      }, kids);
-      box.appendChild(row);
+      }, [
+        cb,
+        el('div', { class: 'file-main' }, [el('div', { class: 'file-title', text: item.name, title: item.rel_path }), sub]),
+        el('div', { class: 'row-actions' }, [playBtn, starsNode(item.rating, (s) => rateItem(item, s))]),
+      ]));
     }
     updateRowPlayState();
-    $('prev-page').disabled = state.page <= 1;
-    $('next-page').disabled = state.page * state.pageSize >= state.total;
-    $('page-info').textContent = state.page + ' 页';
+    const totalPages = Math.max(1, Math.ceil(state.total / state.pageSize));
+    if ($('prev-page')) $('prev-page').disabled = state.page <= 1;
+    if ($('next-page')) $('next-page').disabled = state.page >= totalPages;
+    if ($('page-info')) $('page-info').textContent = `${state.page} / ${totalPages} 页`;
     updateCheckAll();
   }
-  function watchedTag(item) {
-    if (item.watched) return el('button', { type: 'button', class: 'tag ok', text: '已看' });
-    if (item.position > 0) return el('button', { type: 'button', class: 'tag warn', text: '在看' });
-    return el('button', { type: 'button', class: 'tag', text: '未看' });
-  }
-  // Pointer-drag guard: ignore click when the pointer moved while pressing (avoids mis-taps while scrolling).
+
   let pointerDownAt = null, pointerDownRowId = null;
   document.addEventListener('pointerdown', (e) => {
     pointerDownAt = { x: e.clientX, y: e.clientY };
     const row = e.target && e.target.closest ? e.target.closest('.file-row[data-id]') : null;
     pointerDownRowId = row ? row.dataset.id : null;
   }, true);
-  // Rows are re-rendered on state changes; when the pressed row is replaced before mouseup the click is
-  // dispatched to an ancestor, so replay it against the row that was actually pressed.
   const listBox = $('file-list');
   if (listBox) listBox.addEventListener('click', (e) => {
-    if (e.target.closest && e.target.closest('.file-row[data-id]')) return; // the row handler already ran
+    if (e.target.closest && e.target.closest('.file-row[data-id]')) return;
     if (e.target.closest && e.target.closest('button, input, select, a')) return;
     const id = pointerDownRowId;
     pointerDownRowId = null;
@@ -268,18 +569,18 @@
     if (fi >= 0) state.focusIdx = fi;
     renderList(); updateBatchBar();
   }
+
   let lastSwitchAt = 0;
   function onRowClick(item, e) {
     if (isDragGesture(e)) return;
     if (state.selectMode) { toggleChecked(item, e.shiftKey); return; }
-    // The 2nd click of the double-click that just switched must not pause what the 1st click started.
     if (e.detail > 1 && Date.now() - lastSwitchAt < 600) return;
     if (state.current && state.current.id === item.id) { togglePlay(); return; }
     lastSwitchAt = Date.now();
-    selectMedia(item, true); // switching to another video always starts playback
+    selectMedia(item, true);
   }
   function onRowDblClick(item) {
-    if (state.selectMode) selectMedia(item, true); // in multi-select mode a double-click still plays the file
+    if (state.selectMode) selectMedia(item, true);
   }
   function startPlayback() {
     if (!activePlayer || !activePlayer.play) return;
@@ -297,10 +598,9 @@
       const isCur = !!curId && row.dataset.id === curId;
       row.classList.toggle('playing', isCur && playing);
       const btn = row.querySelector('.play-ind');
-      if (btn) { btn.textContent = isCur && playing ? '⏸' : '▶'; btn.title = isCur ? (playing ? '暂停' : '继续播放') : '播放此文件'; }
+      if (btn) { btn.textContent = isCur && playing ? '⏸' : '▶'; btn.title = isCur ? (playing ? '暂停' : '继续播放') : '播放此媒体'; }
     }
   }
-  // Multi-select keyboard cursor: ↑↓/jk move, Space/Enter toggle, Shift extends the selection.
   function moveFocus(delta, extend) {
     if (!state.items.length) return;
     let idx = state.focusIdx;
@@ -350,8 +650,11 @@
     if (!b) return;
     b.hidden = !state.selectMode;
     if ($('batch-count')) $('batch-count').textContent = '已选 ' + state.checked.size + ' 个';
-    if ($('batch-hint')) $('batch-hint').textContent = state.checked.size ? 'Shift+点击 / Shift+↑↓ 可连选一段' : '单击行勾选 · Shift 连选 · ↑↓ 移动 · 空格勾选 · Esc 退出';
-    for (const btn of b.querySelectorAll('[data-batch], #batch-organize, #batch-delete, #batch-stars, #batch-tag-apply, #batch-name-apply')) btn.disabled = state.checked.size === 0;
+    if ($('batch-hint')) $('batch-hint').textContent = state.checked.size ? 'Shift+点击 / Shift+↑↓ 可连选一段' : '单击勾选 · Shift 连选 · ↑↓ 移动 · 空格勾选 · Esc 退出';
+    for (const btn of b.querySelectorAll('[data-batch], #batch-organize, #batch-delete, #batch-stars, #batch-tag-apply, #batch-name-apply')) {
+      btn.disabled = state.checked.size === 0 || state.organizing;
+    }
+    if ($('batch-organize-watched')) $('batch-organize-watched').disabled = state.organizing;
     updateCheckAll();
     updateBatchNamePreview();
   }
@@ -384,22 +687,22 @@
   async function applyBatchTag() {
     const ids = orderedCheckedIDs();
     const tag = ($('batch-tag-input') ? $('batch-tag-input').value : '').trim();
-    if (!ids.length) { toast('请先勾选文件'); return; }
-    if (!tag) { toast('请先输入要批量设置的分类'); return; }
+    if (!ids.length) { toast('请先勾选媒体项'); return; }
     try {
       const r = await api('/api/media/batch', { method: 'POST', body: { ids, action: 'tag', tag } });
       const set = new Set(ids);
       for (const it of state.items) if (set.has(it.id)) it.org_tag = tag;
-      if (state.current && set.has(state.current.id) && $('org-tag')) { $('org-tag').value = tag; updatePreview(); }
+      if (state.current && set.has(state.current.id) && $('org-tag')) { $('org-tag').value = tag || defaultTag(state.current.rel_path); updatePreview(); }
       renderList();
-      toast(`已为 ${r.updated || ids.length} 个文件设置分类「${tag}」`);
+      loadTags().catch(() => {});
+      toast(tag ? `已为 ${r.updated || ids.length} 个媒体项设置分类「${tag}」` : `已清空 ${r.updated || ids.length} 个媒体项的分类`);
     } catch (e) { toast(e.message, true); }
   }
   async function applyBatchName() {
     const ids = orderedCheckedIDs();
     const tpl = ($('batch-name-input') ? $('batch-name-input').value : '').trim();
-    if (!ids.length) { toast('请先勾选文件'); return; }
-    if (!tpl) { toast('请先输入要批量设置的名字'); return; }
+    if (!ids.length) { toast('请先勾选媒体项'); return; }
+    if (!tpl) { toast('请先输入要批量设置的标题'); return; }
     const names = computeBatchNames(tpl, ids);
     try {
       const r = await api('/api/media/batch', { method: 'POST', body: { ids, action: 'name', names } });
@@ -408,7 +711,7 @@
       if (state.current && byId.has(state.current.id) && $('org-name')) { $('org-name').value = byId.get(state.current.id); updatePreview(); }
       renderList();
       updateBatchNamePreview();
-      toast(`已为 ${r.updated || ids.length} 个文件批量修改名字`);
+      toast(`已为 ${r.updated || ids.length} 个媒体项批量修改标题`);
     } catch (e) { toast(e.message, true); }
   }
   function setSelectMode(on) {
@@ -428,10 +731,8 @@
     const old = item.rating; item.rating = stars; renderList(); if (state.current && state.current.id === item.id) updatePlayerRating();
     try { await api('/api/media/' + item.id + '/rating', { method: 'POST', body: { stars } }); }
     catch (e) { item.rating = old; renderList(); if (state.current && state.current.id === item.id) updatePlayerRating(); toast(e.message, true); return; }
-    // Starring a file stamps its category + name and marks it watched.
     if (stars >= 1) stampAfterRate(item);
   }
-  // Persist category/name (current file: whatever is in the inputs; other rows: saved value or derived default) and mark watched.
   async function stampOne(item) {
     const isCur = !!state.current && state.current.id === item.id;
     if (isCur) {
@@ -439,7 +740,10 @@
       const r = await flushOrgMeta(item);
       if (!r) return false;
     } else {
-      const r = await api('/api/media/' + item.id + '/org-meta', { method: 'POST', body: { tag: item.org_tag || defaultTag(item.rel_path), name: item.title && item.title !== '未命名' ? item.title : deriveTitle(item.name), suffix: false } });
+      const r = await api('/api/media/' + item.id + '/org-meta', {
+        method: 'POST',
+        body: { tag: item.org_tag || defaultTag(item.rel_path), name: item.title && item.title !== '未命名' ? item.title : deriveTitle(item.name), suffix: !!item.random_suffix },
+      });
       item.org_tag = r.org_tag; item.title = r.title;
     }
     if (!item.watched) {
@@ -453,35 +757,39 @@
       await stampOne(item);
       renderList(); updatePlayerButtons();
       if (state.current && state.current.id === item.id) updatePreview();
-      toast(`已评 ${item.rating} 星，并自动保存分类「${item.org_tag}」/名字「${item.title}」，标记为已看`);
+      loadTags().catch(() => {});
+      toast(`已评 ${item.rating} 星，保存分类「${item.org_tag}」/标题「${item.title}」并标为已看`);
     } catch (e) {
       renderList(); updatePlayerButtons();
-      toast('已评分，但自动保存分类/名字/已看失败：' + e.message, true);
+      toast('已评分，但自动保存分类/标题/已看失败：' + e.message, true);
     }
   }
   async function stampBatchAfterRate(ids) {
-    const set = new Set(ids);
+    const byId = new Map(state.items.map(i => [i.id, i]));
     let ok = 0;
-    for (const it of state.items.filter(i => set.has(i.id))) {
-      try { if (await stampOne(it)) ok++; } catch { /* keep stamping the rest */ }
+    for (const id of ids) {
+      try {
+        let it = byId.get(id);
+        if (!it) it = await api('/api/media/' + id);
+        if (it && await stampOne(it)) ok++;
+      } catch { /* keep stamping the rest */ }
     }
-    renderList(); updatePlayerButtons();
-    toast(`已为 ${ok} 个文件评分，并自动保存分类/名字、标记为已看`);
+    renderList(); updatePlayerButtons(); loadTags().catch(() => {});
+    toast(`已为 ${ok} 个媒体项评分，并自动保存分类/标题、标记为已看`);
   }
   async function toggleWatched(item, explicit) {
     const next = explicit !== undefined ? explicit : !item.watched;
-    const old = item.watched; item.watched = next; if (!next) item.position = 0;
-    // Flush pending tag/name edits immediately so marking watched persists them right away.
+    const oldWatched = item.watched, oldPos = item.position;
+    item.watched = next; if (!next) item.position = 0;
     if (state.current && state.current.id === item.id) flushOrgMeta(item);
     renderList(); updatePlayerButtons();
     try { await api('/api/media/' + item.id + '/watched', { method: 'POST', body: { watched: next } }); }
-    catch (e) { item.watched = old; renderList(); toast(e.message, true); }
+    catch (e) { item.watched = oldWatched; item.position = oldPos; renderList(); updatePlayerButtons(); toast(e.message, true); }
   }
 
   let activePlayer = $('video-player');
   function relDirOf(rel) { const s = rel || '', i = s.lastIndexOf('/'); return i >= 0 ? s.slice(0, i) : ''; }
 
-  // Scale the video frame to the largest size preserving native aspect ratio within the player box.
   function updateVideoFit() {
     const box = $('player-box'), v = activePlayer;
     if (!box || !v || v.tagName !== 'VIDEO') return;
@@ -503,53 +811,78 @@
     elBox.textContent = origW && origH ? `原始：${origW}×${origH} · 当前：${curW || origW}×${curH || origH}` : '原始：— · 当前：—';
   }
 
+  function syncStripEnabled() {
+    const hasCur = !!state.current;
+    for (const id of ['org-tag', 'org-name', 'org-meta-save', 'organize-btn', 'delete-btn', 'watched-toggle']) {
+      if ($(id)) $(id).disabled = !hasCur || (id === 'organize-btn' && state.organizing);
+    }
+  }
+
+  function applySavedPlayerSettings(player) {
+    if (!player) return;
+    const savedSpeed = Number(localStorage.getItem('rm.speed') || ($('speed-select') ? $('speed-select').value : '1')) || 1;
+    const savedLoop = localStorage.getItem('rm.loop') === '1';
+    if ($('speed-select')) $('speed-select').value = String(savedSpeed);
+    if ($('loop-check')) $('loop-check').checked = savedLoop;
+    player.playbackRate = savedSpeed;
+    player.loop = savedLoop;
+  }
+
   function selectMedia(item, autoplay = true) {
-    if (!item || item.kind !== 'video' && item.kind !== 'audio') { toast('该文件类型不能内嵌播放'); return; }
+    if (!item || (item.kind !== 'video' && item.kind !== 'audio')) { toast('该媒体类型不支持内嵌播放'); return; }
     if (item.status === 'missing') { toast('源文件缺失，请重新扫描或检查挂载', true); return; }
     const wantPlay = autoplay !== false;
-    // Capture previous values before switching; flush any pending debounced edit for the old file.
     const prevItem = state.current;
     const prevTagVal = $('org-tag') ? $('org-tag').value.trim() : '', prevNameVal = $('org-name') ? $('org-name').value.trim() : '';
     const pendingEdit = !!state.orgMetaTimer;
     clearTimeout(state.orgMetaTimer);
     if (prevItem && pendingEdit) flushOrgMeta(prevItem);
-    // Same directory: inherit previous video's tag & name unless this file has saved server meta.
     const inheritMeta = !!(prevItem && prevItem.id !== item.id && prevItem.source_id === item.source_id
       && relDirOf(prevItem.rel_path) === relDirOf(item.rel_path) && !item.org_tag);
     const prev = activePlayer;
     destroyHls(true);
     activePlayer = item.kind === 'audio' ? $('audio-player') : $('video-player');
-    if (prev !== activePlayer) { prev.pause(); prev.removeAttribute('src'); prev.load(); prev.hidden = true; prev.dataset.mediaId = ''; }
+    if (prev && prev !== activePlayer) { prev.pause(); prev.removeAttribute('src'); prev.load(); prev.hidden = true; prev.dataset.mediaId = ''; }
     $('video-player').dataset.mediaId = ''; $('audio-player').dataset.mediaId = '';
     state.current = item; state.lastProgressSent = 0;
     $('empty-stage').hidden = true; $('decode-error').hidden = true;
     activePlayer.hidden = false; activePlayer.dataset.mediaId = String(item.id);
     activePlayer.style.width = ''; activePlayer.style.height = '';
-    activePlayer.src = base + '/api/media/' + item.id + '/stream';
+    if (activePlayer.tagName === 'VIDEO') activePlayer.poster = thumbURL(item);
+    activePlayer.src = streamURL(item.id);
     activePlayer.load();
+    applySavedPlayerSettings(activePlayer);
     activePlayer.dataset.started = '0';
-    updateResInfo(); updateBigPlay(); updateRowPlayState();
+    updateResInfo(); updateBigPlay(); updateRowPlayState(); syncStripEnabled();
+
     activePlayer.onloadedmetadata = () => {
+      applySavedPlayerSettings(activePlayer);
       if (activePlayer.tagName === 'VIDEO' && !activeHls && activePlayer.src.indexOf('variant=') === -1 && activePlayer.src.indexOf('/hls/') === -1 && activePlayer.videoWidth) {
         item._nativeW = activePlayer.videoWidth; item._nativeH = activePlayer.videoHeight;
       }
       api('/api/media/' + item.id + '/duration', { method: 'POST', body: { duration: activePlayer.duration || 0, width: activePlayer.videoWidth || 0, height: activePlayer.videoHeight || 0 } }).catch(() => {});
       if (item.position > 0 && activePlayer.duration && item.position < activePlayer.duration - 5) activePlayer.currentTime = item.position;
-      else if (!wantPlay && activePlayer.tagName === 'VIDEO' && activePlayer.currentTime === 0) activePlayer.currentTime = 0.05; // paused preview: decode the first frame
+      else if (!wantPlay && activePlayer.tagName === 'VIDEO' && activePlayer.currentTime === 0) activePlayer.currentTime = 0.05;
       updateVideoFit(); updateResInfo(); updateBigPlay(); updateRowPlayState();
-      if (wantPlay && activePlayer.paused) startPlayback(); // retry after the resume seek so play() is not aborted
+      if (wantPlay && activePlayer.paused) startPlayback();
     };
     activePlayer.onplaying = () => { activePlayer.dataset.started = '1'; sendProgress(item, activePlayer, true); updateBigPlay(); updateRowPlayState(); };
     activePlayer.ontimeupdate = () => { const now = Date.now(); if (now - state.lastProgressSent > 5000) { state.lastProgressSent = now; sendProgress(item, activePlayer, false); } };
     activePlayer.onpause = () => { if (activePlayer.dataset.mediaId) sendProgress(item, activePlayer, false, true); updateBigPlay(); updateRowPlayState(); };
-    activePlayer.onended = () => { sendProgress(item, activePlayer, true, true); updateBigPlay(); updateRowPlayState(); };
+    activePlayer.onended = () => {
+      sendProgress(item, activePlayer, true, true);
+      updateBigPlay(); updateRowPlayState();
+      if (!activePlayer.loop && $('autoplay-next-check') && $('autoplay-next-check').checked) {
+        moveRelative(1);
+      }
+    };
     activePlayer.onerror = () => { if (activePlayer.dataset.mediaId && activePlayer.src) $('decode-error').hidden = false; };
     if (wantPlay) startPlayback();
+
     $('now-name').textContent = item.name;
-    $('now-meta').textContent = item.rel_path + ' · ' + fmtSize(item.size);
-    $('stage-download').href = base + '/api/media/' + item.id + '/stream?download=1';
-    $('download-link').href = base + '/api/media/' + item.id + '/stream?download=1';
-    $('watched-toggle').disabled = false;
+    $('now-meta').textContent = `${item.rel_path} · ${fmtSize(item.size)}${item.play_count ? ' · 已播 ' + item.play_count + ' 次' : ''}`;
+    $('stage-download').href = streamURL(item.id, 'download=1');
+    $('download-link').href = streamURL(item.id, 'download=1');
     if (inheritMeta) {
       $('org-tag').value = prevTagVal || defaultTag(item.rel_path);
       $('org-name').value = prevNameVal || deriveTitle(item.name);
@@ -558,22 +891,33 @@
       $('org-tag').value = serverTag || defaultTag(item.rel_path);
       $('org-name').value = serverName && serverName !== '未命名' ? serverName : deriveTitle(item.name);
     }
-    updatePlayerButtons(); updatePlayerRating(); renderList();
+    if ($('org-dice')) {
+      $('org-dice').checked = item.random_suffix !== undefined ? !!item.random_suffix : (localStorage.getItem('rm.dice') === '1');
+    }
+    updatePlayerButtons(); updatePlayerRating(); renderQuickTagChips(); renderList();
   }
+
   async function sendProgress(item, player, playing, force = false) {
     if (!player.dataset.mediaId) return;
     const dur = isFinite(player.duration) ? player.duration : item.duration || 0;
     try {
-      const res = await api('/api/media/' + item.id + '/progress', { method: 'POST', body: { position: player.currentTime || 0, duration: dur, ended: force && player.ended, playing: !!playing } });
-      if (item.watched !== res.watched) { item.watched = res.watched; renderList(); }
-      item.position = res.position; updatePlayerButtons();
+      const res = await api('/api/media/' + item.id + '/progress', {
+        method: 'POST',
+        body: { position: player.currentTime || 0, duration: dur, width: player.videoWidth || 0, height: player.videoHeight || 0, ended: force && player.ended, playing: !!playing },
+      });
+      const changed = item.watched !== res.watched;
+      item.watched = res.watched;
+      item.position = res.position;
+      if (changed) renderList();
+      updatePlayerButtons();
     } catch {}
   }
+
   function updatePlayerButtons() {
-    if (!state.current) return;
-    const b = $('watched-toggle'); b.textContent = state.current.watched ? '已看 ✓' : (state.current.position > 0 ? '在看 · 标已看' : '标为已看');
+    if (!state.current || !$('watched-toggle')) return;
+    const pct = watchPct(state.current);
+    $('watched-toggle').textContent = state.current.watched ? '已看 ✓' : (state.current.position > 0 ? `在看 ${pct}% · 标已看` : '标为已看');
   }
-  // Single star widget for the current file: updates server `rating` and the filename preview.
   function updatePlayerRating() {
     if (!state.current) return;
     const os = $('org-stars');
@@ -582,28 +926,33 @@
   }
 
   function updatePreview() {
-    const n = state.current && state.current.rating >= 1 ? state.current.rating : 4;
+    const n = state.current ? (state.current.rating >= 1 ? state.current.rating : 0) : 4;
     const tag = $('org-tag') ? ($('org-tag').value.trim() || '未分类') : '未分类';
     const name = $('org-name') ? ($('org-name').value.trim() || '未命名') : '未命名';
     const ext = state.current ? state.current.ext : '.mp4';
     const dice = $('org-dice') && $('org-dice').checked ? '-xxxxxx' : '';
-    if ($('name-preview')) $('name-preview').textContent = n + '星-' + tag + '-' + name + dice + ext;
+    if ($('name-preview')) $('name-preview').textContent = `${n}星-${tag}-${name}${dice}${ext}`;
     updateDstPreview();
   }
-  // Ask the server where the file would really land: target root + sub-directory template + extra sub-directory.
+
   let dstPreviewTimer = null;
   function updateDstPreview() {
     const box = $('dst-preview'); if (!box) return;
-    const n = state.current && state.current.rating >= 1 ? state.current.rating : 4;
+    const n = state.current ? (state.current.rating >= 1 ? state.current.rating : 0) : 4;
     const tag = $('org-tag') ? ($('org-tag').value.trim() || '未分类') : '未分类';
     const name = $('org-name') ? ($('org-name').value.trim() || '未命名') : '未命名';
     const ext = state.current ? String(state.current.ext || '.mp4') : '.mp4';
     const targetId = $('org-target') ? $('org-target').value : '';
     const subdir = $('org-subdir') ? $('org-subdir').value.trim() : '';
+    const suffix = !!($('org-dice') && $('org-dice').checked);
     clearTimeout(dstPreviewTimer);
     dstPreviewTimer = setTimeout(async () => {
       try {
-        const r = await api('/api/settings/preview-name', { method: 'POST', body: { target_id: targetId, subdir, stars: n, tag, name, ext: ext.replace(/^\./, '') } });
+        const r = await api('/api/settings/preview-name', {
+          method: 'POST',
+          body: { target_id: targetId, subdir, stars: n, tag, name, ext: ext.replace(/^\./, ''), suffix },
+        });
+        if ($('name-preview') && r.name) $('name-preview').textContent = r.name;
         box.textContent = r.abs || r.path;
         const warn = $('dst-warn');
         if (warn) {
@@ -612,27 +961,38 @@
           const dup = !!first && (first === tag || tplSegs.includes(first));
           clear(warn);
           if (dup) {
-            warn.append(`⚠ 额外子目录「${first}」与分类目录重复，会多套一层：`);
+            warn.append(`⚠ 附加子目录「${first}」与分类目录重复，会多套一层：`);
             warn.append(el('button', { type: 'button', class: 'link-btn', text: '清空', onclick: () => { $('org-subdir').value = ''; saveWorkspaceTarget(''); updatePreview(); } }));
           }
         }
       } catch (e) { box.textContent = `（预览失败：${e.message}）`; }
-    }, 250);
+    }, 220);
   }
 
   function orgMetaBody(item) {
-    return { tag: $('org-tag').value.trim() || defaultTag(item.rel_path), name: $('org-name').value.trim() || deriveTitle(item.name), suffix: !!($('org-dice') && $('org-dice').checked) };
+    return {
+      tag: $('org-tag').value.trim() || defaultTag(item.rel_path),
+      name: $('org-name').value.trim() || deriveTitle(item.name),
+      suffix: !!($('org-dice') && $('org-dice').checked),
+    };
   }
   function flushOrgMeta(item) {
     clearTimeout(state.orgMetaTimer);
+    state.orgMetaTimer = null;
     if (!item) return Promise.resolve(null);
     return api('/api/media/' + item.id + '/org-meta', { method: 'POST', body: orgMetaBody(item) })
-      .then((res) => { item.org_tag = res.org_tag; item.title = res.title; renderList(); return res; })
+      .then((res) => {
+        item.org_tag = res.org_tag;
+        item.title = res.title;
+        item.random_suffix = !!res.random_suffix;
+        renderList();
+        return res;
+      })
       .catch((e) => { toast(e.message, true); return null; });
   }
   function saveOrgMetaNow(btn) {
     const item = state.current;
-    if (!item) { toast('请先选择文件'); return; }
+    if (!item) { toast('请先选择媒体项'); return; }
     updatePreview();
     const wasWatched = item.watched;
     flushOrgMeta(item).then(async (res) => {
@@ -641,9 +1001,10 @@
         try {
           await api('/api/media/' + item.id + '/watched', { method: 'POST', body: { watched: true } });
           item.watched = true; updatePlayerButtons(); renderList();
-        } catch (e) { toast('已保存分类和名字，但自动标已看失败：' + e.message, true); return; }
+        } catch (e) { toast('已保存分类和标题，但自动标已看失败：' + e.message, true); return; }
       }
-      toast(wasWatched ? '已保存分类和名字（已看 ✓）' : '已保存分类和名字，并自动标记为已看');
+      loadTags().catch(() => {});
+      toast(wasWatched ? '已保存分类和标题（已看 ✓）' : '已保存分类和标题，并自动标记为已看');
       if (btn) { btn.textContent = '已保存 ✓'; setTimeout(() => { btn.textContent = '保存'; }, 1500); }
     });
   }
@@ -654,13 +1015,79 @@
     state.orgMetaTimer = setTimeout(() => flushOrgMeta(item), 350);
   }
 
-  // Batch & toolbar events
+  function showShortcutsModal() {
+    const rows = [
+      ['J / ↓ · K / ↑', '切换下一个 / 上一个媒体（多选模式下移动光标）'],
+      ['空格', '播放 / 暂停（多选模式下勾选光标行）'],
+      ['← / →', '快退 / 快进 10 秒（Shift ±5 秒，Alt ±60 秒）'],
+      ['1 – 5 / 0', '打 1–5 星评分 / 清除评分'],
+      ['W', '切换当前媒体「已看 / 未看」'],
+      ['O / Delete', '整理当前媒体 / 删除当前媒体'],
+      ['F / L', '全屏播放 / 单曲循环开关'],
+      ['V / + / -', '切换列表与海报卡片墙 / 放大缩小海报'],
+      ['T / G', '影院宽屏模式 / 宽栏画廊模式'],
+      ['M / Esc', '进入多选模式 / 退出多选或清空搜索'],
+      ['/ / ?', '聚焦搜索框 / 打开快捷键说明'],
+    ];
+    const table = el('table', { class: 'shortcut-table' }, [
+      el('tbody', {}, rows.map(([k, d]) => el('tr', {}, [
+        el('td', {}, el('kbd', { text: k })),
+        el('td', { text: d }),
+      ]))),
+    ]);
+    const close = () => { wrap.remove(); document.removeEventListener('keydown', onKey); };
+    const onKey = (e) => { if (e.key === 'Escape' || e.key === '?') { e.preventDefault(); close(); } };
+    const wrap = el('div', { class: 'modal-backdrop', onclick: (e) => { if (e.target === wrap) close(); } }, [
+      el('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true' }, [
+        el('div', { class: 'section-title' }, [
+          el('h2', { text: '⌨ 工作区快捷键速查' }),
+          el('button', { type: 'button', class: 'ghost small', text: '✕', onclick: close }),
+        ]),
+        table,
+      ]),
+    ]);
+    document.body.appendChild(wrap);
+    document.addEventListener('keydown', onKey);
+  }
+
+  // Workspace controls & listeners
   if ($('source-select')) {
-    $('source-select').onchange = () => { state.source = $('source-select').value; state.dir = ''; savePrefs(); loadBrowse(true).catch(e => toast(e.message, true)); };
-    $('search-input').addEventListener('input', () => { clearTimeout(state.qTimer); state.qTimer = setTimeout(() => { state.q = $('search-input').value.trim(); loadBrowse(true).catch(() => {}); }, 220); });
-    $('filter-select').onchange = () => { state.filter = $('filter-select').value; loadBrowse(true).catch(() => {}); };
+    $('source-select').onchange = () => {
+      state.source = $('source-select').value;
+      state.dir = '';
+      state.checked.clear();
+      savePrefs();
+      loadBrowse(true).catch(e => toast(e.message, true));
+      loadTags().catch(() => {});
+    };
+    $('search-input').addEventListener('input', () => {
+      clearTimeout(state.qTimer);
+      state.qTimer = setTimeout(() => {
+        state.q = $('search-input').value.trim();
+        state.checked.clear();
+        loadBrowse(true).catch(() => {});
+      }, 220);
+    });
+    $('filter-select').onchange = () => {
+      state.filter = $('filter-select').value;
+      state.checked.clear();
+      loadBrowse(true).catch(() => {});
+    };
     $('sort-select').value = state.sort + ':' + state.order;
-    $('sort-select').onchange = () => { const p = $('sort-select').value.split(':'); state.sort = p[0]; state.order = p[1]; savePrefs(); loadBrowse(true).catch(() => {}); };
+    $('sort-select').onchange = () => {
+      const p = $('sort-select').value.split(':');
+      state.sort = p[0]; state.order = p[1];
+      savePrefs();
+      loadBrowse(true).catch(() => {});
+    };
+    if ($('view-list-btn')) $('view-list-btn').onclick = () => setView('list');
+    if ($('view-grid-btn')) $('view-grid-btn').onclick = () => setView('grid');
+    if ($('zoom-out-btn')) $('zoom-out-btn').onclick = () => setZoom(state.zoom - 1);
+    if ($('zoom-in-btn')) $('zoom-in-btn').onclick = () => setZoom(state.zoom + 1);
+    if ($('theater-btn')) $('theater-btn').onclick = toggleTheater;
+    if ($('gallery-expand-btn')) $('gallery-expand-btn').onclick = toggleGallery;
+    if ($('shortcuts-btn')) $('shortcuts-btn').onclick = showShortcutsModal;
+
     if ($('select-mode-btn')) $('select-mode-btn').onclick = () => setSelectMode(!state.selectMode);
     if ($('batch-exit')) $('batch-exit').onclick = () => setSelectMode(false);
     if ($('batch-tag-apply')) $('batch-tag-apply').onclick = applyBatchTag;
@@ -674,31 +1101,67 @@
     if ($('check-all')) $('check-all').onchange = () => { for (const i of state.items) { if ($('check-all').checked) state.checked.add(i.id); else state.checked.delete(i.id); } renderList(); updateBatchBar(); };
     $('batch-clear').onclick = () => { state.checked.clear(); renderList(); updateBatchBar(); };
     if ($('batch-invert')) $('batch-invert').onclick = invertSelection;
-    document.querySelectorAll('[data-batch]').forEach(b => b.onclick = async () => {
-      try { await api('/api/media/batch', { method: 'POST', body: { ids: [...state.checked], action: 'watched', watched: b.dataset.batch === 'seen' } }); await loadSources(); await loadBrowse(); } catch (e) { toast(e.message, true); }
-    });
+    for (const b of document.querySelectorAll('[data-batch]')) {
+      b.onclick = async () => {
+        try {
+          await api('/api/media/batch', { method: 'POST', body: { ids: [...state.checked], action: 'watched', watched: b.dataset.batch === 'seen' } });
+          await loadSources(); await loadBrowse();
+        } catch (e) { toast(e.message, true); }
+      };
+    }
     $('batch-stars').onchange = async () => {
       const val = $('batch-stars').value; if (val === '') return;
       const ids = [...state.checked];
-      try { await api('/api/media/batch', { method: 'POST', body: { ids, action: 'rate', stars: Number(val) } }); $('batch-stars').value = ''; await loadBrowse(); } catch (e) { toast(e.message, true); return; }
+      try {
+        await api('/api/media/batch', { method: 'POST', body: { ids, action: 'rate', stars: Number(val) } });
+        $('batch-stars').value = '';
+        await loadBrowse();
+      } catch (e) { toast(e.message, true); return; }
       if (Number(val) >= 1) await stampBatchAfterRate(ids);
     };
     $('prev-page').onclick = () => { if (state.page > 1) { state.page--; loadBrowse().catch(() => {}); } };
     $('next-page').onclick = () => { if (state.page * state.pageSize < state.total) { state.page++; loadBrowse().catch(() => {}); } };
     $('scan-btn').onclick = async () => {
-      try { await api('/api/scan', { method: 'POST', body: { source: state.source } }); toast('已开始扫描'); pollScan(); } catch (e) { toast(e.message, true); }
+      try {
+        await api('/api/scan', { method: 'POST', body: { source: state.source } });
+        toast('已开始扫描');
+        pollScan();
+      } catch (e) { toast(e.message, true); }
     };
-    $('speed-select').onchange = () => { activePlayer.playbackRate = Number($('speed-select').value); };
-    $('loop-check').onchange = () => { $('video-player').loop = $('loop-check').checked; $('audio-player').loop = $('loop-check').checked; };
-    $('fullscreen-btn').onclick = () => { if ($('player-box').requestFullscreen) $('player-box').requestFullscreen(); };
-    if ($('big-play')) $('big-play').onclick = () => { if (activePlayer && state.current) activePlayer.play().catch(() => {}); };
+
+    const savedSpeed = localStorage.getItem('rm.speed');
+    if (savedSpeed && $('speed-select')) $('speed-select').value = savedSpeed;
+    $('speed-select').onchange = () => {
+      localStorage.setItem('rm.speed', $('speed-select').value);
+      if (activePlayer) activePlayer.playbackRate = Number($('speed-select').value);
+    };
+    if ($('loop-check')) {
+      $('loop-check').checked = localStorage.getItem('rm.loop') === '1';
+      $('loop-check').onchange = () => {
+        localStorage.setItem('rm.loop', $('loop-check').checked ? '1' : '0');
+        $('video-player').loop = $('loop-check').checked;
+        $('audio-player').loop = $('loop-check').checked;
+      };
+    }
+    if ($('autoplay-next-check')) {
+      $('autoplay-next-check').checked = localStorage.getItem('rm.autoplayNext') === '1';
+      $('autoplay-next-check').onchange = () => {
+        localStorage.setItem('rm.autoplayNext', $('autoplay-next-check').checked ? '1' : '0');
+      };
+    }
+    $('fullscreen-btn').onclick = () => {
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      else if ($('player-box').requestFullscreen) $('player-box').requestFullscreen();
+    };
+    if ($('big-play')) $('big-play').onclick = () => { if (activePlayer && state.current) startPlayback(); };
     if (typeof ResizeObserver !== 'undefined' && $('player-box')) new ResizeObserver(() => updateVideoFit()).observe($('player-box'));
     window.addEventListener('resize', updateVideoFit);
     document.addEventListener('fullscreenchange', updateVideoFit);
     $('watched-toggle').onclick = () => { if (state.current) toggleWatched(state.current); };
     $('prev-btn').onclick = () => moveRelative(-1);
     $('next-btn').onclick = () => moveRelative(1);
-    $('org-tag').addEventListener('input', () => { updatePreview(); saveOrgMeta(); });
+
+    $('org-tag').addEventListener('input', () => { updatePreview(); renderQuickTagChips(); saveOrgMeta(); });
     $('org-name').addEventListener('input', () => { updatePreview(); saveOrgMeta(); });
     for (const id of ['org-tag', 'org-name']) {
       $(id).addEventListener('keydown', (e) => {
@@ -706,17 +1169,22 @@
       });
     }
     if ($('org-meta-save')) $('org-meta-save').onclick = () => saveOrgMetaNow($('org-meta-save'));
-    $('org-dice').addEventListener('input', () => { updatePreview(); saveOrgMeta(); });
+    $('org-dice').checked = localStorage.getItem('rm.dice') === '1';
+    $('org-dice').addEventListener('change', () => {
+      localStorage.setItem('rm.dice', $('org-dice').checked ? '1' : '0');
+      updatePreview();
+      saveOrgMeta();
+    });
     if ($('org-target')) $('org-target').onchange = () => { localStorage.setItem('rm.target', $('org-target').value); restoreWorkspaceTargetSubdir(); updatePreview(); };
     if ($('org-subdir')) $('org-subdir').addEventListener('input', () => { saveWorkspaceTarget($('org-subdir').value); updatePreview(); });
     if ($('org-subdir-browse')) $('org-subdir-browse').onclick = () => {
-      if (!window.RMPathPicker || !$('org-target').value) { toast('请先选择目标目录'); return; }
-      window.RMPathPicker.open({ targetId: $('org-target').value, mode: 'subdir', initialRel: $('org-subdir').value, title: '选择或新建目标子目录', onChoose: (rel) => {
-        $('org-subdir').value = rel; saveWorkspaceTarget(rel); updatePreview(); toast(rel ? '已选中子目录：' + rel : '已选中目标根目录');
-      } });
+      if (!window.RMPathPicker || !$('org-target').value) { toast('请先选择整理目标'); return; }
+      window.RMPathPicker.open({
+        targetId: $('org-target').value, mode: 'subdir', initialRel: $('org-subdir').value, title: '选择或新建目标子目录',
+        onChoose: (rel) => { $('org-subdir').value = rel; saveWorkspaceTarget(rel); updatePreview(); toast(rel ? '已选中子目录：' + rel : '已选中目标根目录'); },
+      });
     };
-    $('org-dice').checked = localStorage.getItem('rm.dice') === '1';
-    $('org-dice').addEventListener('change', () => saveOrgMeta());
+
     initTranscodeUI();
     if ($('organize-btn')) $('organize-btn').onclick = () => organizeFromWorkspace(state.current ? [state.current.id] : []);
     if ($('delete-btn')) $('delete-btn').onclick = () => deleteFromWorkspace();
@@ -724,13 +1192,21 @@
     if ($('batch-organize-watched')) $('batch-organize-watched').onclick = organizeWatchedFromWorkspace;
     if ($('batch-delete')) $('batch-delete').onclick = () => deleteBatchFromWorkspace();
 
-    // Splitter
     const splitter = $('splitter'), workspace = $('workspace');
     if (localStorage.getItem('rm.listWidth')) workspace.style.setProperty('--list-width', localStorage.getItem('rm.listWidth'));
     let dragging = false;
     splitter.addEventListener('pointerdown', e => { dragging = true; splitter.setPointerCapture(e.pointerId); });
-    splitter.addEventListener('pointermove', e => { if (!dragging) return; const r = workspace.getBoundingClientRect(); const pct = Math.min(55, Math.max(22, (e.clientX - r.left) / r.width * 100)); workspace.style.setProperty('--list-width', pct + '%'); });
+    splitter.addEventListener('pointermove', e => {
+      if (!dragging) return;
+      const r = workspace.getBoundingClientRect();
+      const pct = Math.min(62, Math.max(20, (e.clientX - r.left) / r.width * 100));
+      workspace.style.setProperty('--list-width', pct + '%');
+    });
     splitter.addEventListener('pointerup', () => { dragging = false; localStorage.setItem('rm.listWidth', workspace.style.getPropertyValue('--list-width')); });
+    splitter.addEventListener('dblclick', () => { workspace.style.removeProperty('--list-width'); localStorage.removeItem('rm.listWidth'); updateVideoFit(); });
+
+    applyWorkspaceLayout();
+    syncStripEnabled();
   }
 
   function moveRelative(step) {
@@ -741,18 +1217,31 @@
   }
 
   async function pollScan() {
-    if (state.scanning) return; state.scanning = true;
+    if (state.scanning) return;
+    try {
+      const s = await api('/api/scan/status');
+      state.scanning = !!s.running;
+      updateGlobalScanBadge(s);
+      if (!s.running) return;
+    } catch { return; }
+    // Fallback polling only if SSE isn't connected; if SSE is alive it updates instantaneously.
     const t = setInterval(async () => {
+      if (!state.scanning) { clearInterval(t); return; }
       try {
         const s = await api('/api/scan/status');
-        if ($('scan-status')) $('scan-status').textContent = s.running ? ('扫描中 ' + s.seen) : '';
-        if (!s.running) { clearInterval(t); state.scanning = false; await loadSources(); await loadBrowse(); if ($('scan-status')) $('scan-status').textContent = s.error || ''; }
+        updateGlobalScanBadge(s);
+        if (!s.running) {
+          clearInterval(t);
+          state.scanning = false;
+          await loadSources();
+          await loadBrowse();
+          loadTags().catch(() => {});
+        }
       } catch { clearInterval(t); state.scanning = false; }
-    }, 1200);
+    }, 1500);
   }
 
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
-    // Purge legacy cache-first shell caches that served stale JS after deployments.
     if (window.caches && window.caches.keys) {
       window.caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('reelmark-shell-')).map(k => window.caches.delete(k)))).catch(() => {});
     }
@@ -768,73 +1257,204 @@
 
   if (body.classList.contains('workspace') || $('workspace')) {
     document.addEventListener('keydown', e => {
+      // Do not handle shortcuts when a modal dialog is open.
+      if (document.querySelector('.modal-backdrop')) return;
       const tag = (e.target.tagName || '').toLowerCase();
-      if ((tag === 'input' && e.target.type !== 'checkbox') || tag === 'select' || tag === 'textarea') { if (e.key === 'Escape') e.target.blur(); return; }
+      if ((tag === 'input' && e.target.type !== 'checkbox') || tag === 'select' || tag === 'textarea') {
+        if (e.key === 'Escape') {
+          if (e.target.id === 'search-input' && e.target.value) {
+            e.target.value = '';
+            state.q = '';
+            loadBrowse(true).catch(() => {});
+          }
+          e.target.blur();
+        }
+        return;
+      }
       if (state.selectMode) {
         if (e.key === 'Escape') { e.preventDefault(); setSelectMode(false); return; }
         if (e.key === 'ArrowDown' || e.key === 'j') { e.preventDefault(); moveFocus(1, e.shiftKey); return; }
         if (e.key === 'ArrowUp' || e.key === 'k') { e.preventDefault(); moveFocus(-1, e.shiftKey); return; }
         if (e.key === ' ' || e.key === 'Enter') {
-          if (tag === 'input' && e.target.type === 'checkbox') return; // let the browser toggle the focused checkbox
+          if (tag === 'input' && e.target.type === 'checkbox') return;
           e.preventDefault(); toggleFocusRow(e.shiftKey); return;
         }
         if ((e.key === 'a' || e.key === 'A') && (e.ctrlKey || e.metaKey)) { e.preventDefault(); toggleAllPage(); return; }
       }
-      if (e.key === 'Escape' && state.selectMode) { e.preventDefault(); setSelectMode(false); return; }
+      // Never hijack browser Ctrl/Cmd/Alt shortcuts (Ctrl+F, Ctrl+W, Ctrl+1..5, etc.).
+      if (e.ctrlKey || e.metaKey) return;
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        if (!state.current || !activePlayer || !Number.isFinite(activePlayer.duration)) return;
+        e.preventDefault();
+        const step = e.altKey ? 60 : (e.shiftKey ? 5 : 10);
+        const dir = e.key === 'ArrowRight' ? 1 : -1;
+        activePlayer.currentTime = Math.min(activePlayer.duration, Math.max(0, (activePlayer.currentTime || 0) + dir * step));
+        return;
+      }
+      if (e.altKey) return;
+      if (e.key === '?') { e.preventDefault(); showShortcutsModal(); return; }
       if (e.key === 'm' || e.key === 'M') { e.preventDefault(); setSelectMode(!state.selectMode); return; }
+      if (e.key === 'v' || e.key === 'V') { e.preventDefault(); setView(state.view === 'grid' ? 'list' : 'grid'); return; }
+      if (e.key === 't' || e.key === 'T') { e.preventDefault(); toggleTheater(); return; }
+      if (e.key === 'g' || e.key === 'G') { e.preventDefault(); toggleGallery(); return; }
+      if ((e.key === '+' || e.key === '=') && state.view === 'grid') { e.preventDefault(); setZoom(state.zoom + 1); return; }
+      if ((e.key === '-' || e.key === '_') && state.view === 'grid') { e.preventDefault(); setZoom(state.zoom - 1); return; }
       if (e.key === '/') { e.preventDefault(); $('search-input').focus(); }
       else if (e.key === 'ArrowDown' || e.key === 'j') { e.preventDefault(); moveRelative(1); }
       else if (e.key === 'ArrowUp' || e.key === 'k') { e.preventDefault(); moveRelative(-1); }
-      else if (e.key === ' ') { e.preventDefault(); if (activePlayer.paused) activePlayer.play(); else activePlayer.pause(); }
-      else if (e.key === 'f') { $('fullscreen-btn').click(); }
-      else if (e.key === 'w') { if (state.current) toggleWatched(state.current); }
+      else if (e.key === ' ') { e.preventDefault(); togglePlay(); }
+      else if (e.key === 'f' || e.key === 'F') { e.preventDefault(); $('fullscreen-btn').click(); }
+      else if (e.key === 'l' || e.key === 'L') { e.preventDefault(); if ($('loop-check')) { $('loop-check').checked = !$('loop-check').checked; $('loop-check').dispatchEvent(new Event('change')); toast($('loop-check').checked ? '已开启单曲循环' : '已关闭单曲循环'); } }
+      else if (e.key === 'w' || e.key === 'W') { if (state.current) toggleWatched(state.current); }
+      else if (e.key === 'o' || e.key === 'O') { if (state.current && !state.organizing) organizeFromWorkspace([state.current.id]); }
+      else if (e.key === 'Delete') { if (state.current) deleteFromWorkspace(); }
       else if (/^[0-5]$/.test(e.key)) { if (state.current) rateItem(state.current, Number(e.key)); }
     });
-    window.addEventListener('pagehide', () => { if (state.current && activePlayer.dataset.mediaId) navigator.sendBeacon(base + '/api/media/' + state.current.id + '/progress', new Blob([JSON.stringify({ position: activePlayer.currentTime, duration: activePlayer.duration || 0, playing: !activePlayer.paused })], { type: 'application/json' })); });
-    (async () => { try { await loadSources(); await loadBrowse(); pollScan(); updatePreview(); } catch (e) { toast(e.message, true); } })();
+    window.addEventListener('pagehide', () => {
+      if (state.current && activePlayer && activePlayer.dataset.mediaId) {
+        navigator.sendBeacon(base + '/api/media/' + state.current.id + '/progress', new Blob([JSON.stringify({
+          position: activePlayer.currentTime, duration: activePlayer.duration || 0, playing: !activePlayer.paused,
+        })], { type: 'application/json' }));
+      }
+    });
+    (async () => {
+      try {
+        await loadSources();
+        await Promise.all([loadBrowse(), loadTags()]);
+        pollScan();
+        updatePreview();
+      } catch (e) { toast(e.message, true); }
+    })();
   }
-    function confirmModal(title, message, okText = '确认') {
+
+  function confirmModal(title, message, okText = '确认') {
     return new Promise(resolve => {
-      const close = (v) => { wrap.remove(); resolve(v); };
+      let settled = false;
+      const close = (v) => {
+        if (settled) return;
+        settled = true;
+        document.removeEventListener('keydown', onKey);
+        wrap.remove();
+        resolve(v);
+      };
+      const onKey = (e) => {
+        if (e.key === 'Escape') { e.preventDefault(); close(false); }
+      };
+      const okBtn = el('button', { type: 'button', text: okText, onclick: () => close(true) });
       const wrap = el('div', { class: 'modal-backdrop', onclick: (e) => { if (e.target === wrap) close(false); } }, [
         el('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true' }, [
-          el('h2', { text: title }), el('p', { text: message }),
+          el('h2', { text: title }),
+          el('p', { text: message }),
           el('div', { class: 'modal-actions' }, [
             el('button', { type: 'button', class: 'ghost', text: '取消', onclick: () => close(false) }),
-            el('button', { type: 'button', text: okText, onclick: () => close(true) }),
+            okBtn,
           ]),
         ]),
       ]);
       document.body.appendChild(wrap);
-      wrap.querySelector('button').focus();
+      document.addEventListener('keydown', onKey);
+      okBtn.focus();
     });
   }
+
+  function showLiveJob(text, pct) {
+    const bar = $('live-job-bar'), txt = $('live-job-text'), fill = $('live-job-fill');
+    if (!bar) return;
+    if (!text) { bar.hidden = true; return; }
+    bar.hidden = false;
+    if (txt) txt.textContent = text;
+    if (fill) fill.style.width = `${Math.min(100, Math.max(0, Math.round(pct || 0)))}%`;
+  }
+
+  function waitForBatch(batchId) {
+    return new Promise((resolve, reject) => {
+      let finished = false;
+      const finish = (b) => {
+        if (finished) return;
+        finished = true;
+        clearInterval(pollTimer);
+        clearTimeout(hardTimer);
+        showLiveJob('', 0);
+        resolve(b);
+      };
+      onSSE('organize', (ev) => {
+        if (finished || Number(ev.batch_id) !== Number(batchId)) return;
+        const total = Number(ev.total) || 1;
+        const done = Number(ev.done || (Number(ev.ok || 0) + Number(ev.fail || 0)));
+        if (ev.status === 'running') {
+          showLiveJob(`正在整理批次 #${batchId}：${done}/${total}（成功 ${ev.ok || 0}，失败 ${ev.fail || 0}）`, (done / total) * 100);
+        } else {
+          finish({ status: ev.status, ok_count: ev.ok || 0, fail_count: ev.fail || 0, total });
+        }
+      });
+      const pollTimer = setInterval(async () => {
+        if (finished) return;
+        try {
+          const d = await api('/api/organize/batches/' + batchId);
+          const b = d.batch;
+          const total = b.total || 1;
+          const done = (b.ok_count || 0) + (b.fail_count || 0);
+          if (b.status === 'running') {
+            showLiveJob(`正在整理批次 #${batchId}：${done}/${total}（成功 ${b.ok_count || 0}，失败 ${b.fail_count || 0}）`, (done / total) * 100);
+          } else {
+            finish(b);
+          }
+        } catch (err) {
+          if (!finished) { finished = true; clearInterval(pollTimer); clearTimeout(hardTimer); showLiveJob('', 0); reject(err); }
+        }
+      }, 900);
+      const hardTimer = setTimeout(() => {
+        if (!finished) { finished = true; clearInterval(pollTimer); showLiveJob('', 0); reject(new Error('整理状态查询超时，请到整理中心查看批次进度')); }
+      }, 600000);
+    });
+  }
+
   async function organizeFromWorkspace(ids) {
-    if (!ids.length) { toast('请先选择文件'); return; }
-    const single = ids.length === 1;
-    const payload = { target_id: $('org-target').value, ids, subdir: $('org-subdir').value.trim(), suffix: $('org-dice').checked, confirm: false };
-    if (single) { payload.stars = (state.current.rating >= 1 ? state.current.rating : 4); payload.tag = $('org-tag').value.trim(); payload.name = $('org-name').value.trim(); }
+    if (state.organizing) return;
+    if (!ids.length) { toast('请先选择媒体项'); return; }
+    const isCurrentSingle = ids.length === 1 && !!state.current && state.current.id === ids[0];
+    const targetName = $('org-target').selectedOptions[0] ? $('org-target').selectedOptions[0].textContent : '';
+    const subdir = $('org-subdir').value.trim();
+    const payload = {
+      target_id: $('org-target').value, ids, subdir,
+      suffix: !!($('org-dice') && $('org-dice').checked),
+      confirm: false,
+    };
+    if (isCurrentSingle) {
+      payload.stars = state.current.rating >= 1 ? state.current.rating : 0;
+      payload.tag = $('org-tag').value.trim();
+      payload.name = $('org-name').value.trim();
+    }
+    state.organizing = true;
+    syncStripEnabled();
+    updateBatchBar();
     try {
       let res;
       try { res = await api('/api/organize/run', { method: 'POST', body: payload }); }
       catch (e) {
         if (!e.data || !e.data.need_confirm) throw e;
-        const ok = await confirmModal('确认整理', '整理 ' + (e.data.count || ids.length) + ' 个文件到目标「' + ($('org-target').selectedOptions[0] ? $('org-target').selectedOptions[0].textContent : '') + '」。', '开始整理');
+        const dstHint = isCurrentSingle && $('dst-preview') ? `\n落点：${$('dst-preview').textContent}` : '';
+        const ok = await confirmModal('确认整理', `将整理 ${e.data.count || ids.length} 个媒体项到目标「${targetName}」${subdir ? ' / ' + subdir : ''}。${dstHint}`, '开始整理');
         if (!ok) return;
-        payload.confirm = true; res = await api('/api/organize/run', { method: 'POST', body: payload });
+        payload.confirm = true;
+        res = await api('/api/organize/run', { method: 'POST', body: payload });
       }
-      toast('整理已开始 #' + res.batch_id);
-      const idx = state.items.findIndex(i => i.id === ids[0]);
-      while (true) {
-        await new Promise(r => setTimeout(r, 600));
-        const b = await api('/api/organize/batches/' + res.batch_id);
-        if (b.batch.status !== 'running') { toast('整理完成：' + b.batch.ok_count + ' 成功，' + b.batch.fail_count + ' 失败'); break; }
-      }
-      state.checked.clear(); await loadBrowse();
-      if (single && state.items.length) { const next = state.items.find(i => i.id !== ids[0]) || state.items[idx] || state.items[0]; if (next && !next.organized) selectMedia(next, true); }
+      const prevIdx = state.current ? state.items.findIndex(i => i.id === state.current.id) : state.items.findIndex(i => i.id === ids[0]);
+      showLiveJob(`整理已启动 #${res.batch_id}…`, 5);
+      const b = await waitForBatch(res.batch_id);
+      toast(`整理完成：${b.ok_count} 成功，${b.fail_count} 失败`, b.fail_count > 0);
+      state.checked.clear();
+      await loadSources();
+      await loadBrowse();
+      ensureCurrentListed(prevIdx);
     } catch (e) { toast(e.message, true); }
+    finally {
+      state.organizing = false;
+      syncStripEnabled();
+      updateBatchBar();
+    }
   }
-  // Every watched (and not yet organised) file of the current view: source + directory + search query.
+
   async function watchedIDsInScope() {
     const ids = [];
     for (let page = 1; page <= 20; page++) {
@@ -846,77 +1466,115 @@
     }
     return ids;
   }
-  // Keep the stage consistent when the file that was playing has just been organised away.
-  function ensureCurrentListed() {
-    if (!state.current || state.items.some(i => i.id === state.current.id)) return;
-    const next = state.items.find(i => !i.organized && i.status !== 'missing' && (i.kind === 'video' || i.kind === 'audio'));
+
+  function ensureCurrentListed(preferredIdx = -1) {
+    if (!state.current) return;
+    if (state.items.some(i => i.id === state.current.id)) return;
+    const playable = state.items.filter(i => !i.organized && i.status !== 'missing' && (i.kind === 'video' || i.kind === 'audio'));
+    let next = null;
+    if (preferredIdx >= 0 && state.items.length) {
+      const clamped = Math.min(preferredIdx, state.items.length - 1);
+      const cand = state.items[clamped];
+      if (cand && !cand.organized && cand.status !== 'missing' && (cand.kind === 'video' || cand.kind === 'audio')) next = cand;
+    }
+    if (!next) next = playable[0] || null;
     if (next) { selectMedia(next, true); return; }
-    activePlayer.pause(); activePlayer.removeAttribute('src'); activePlayer.load(); activePlayer.hidden = true; activePlayer.dataset.mediaId = '';
-    state.current = null; $('empty-stage').hidden = false; $('decode-error').hidden = true;
-    $('watched-toggle').disabled = true; $('now-name').textContent = '选择一个视频开始'; $('now-meta').textContent = '单击文件即播放，再次单击暂停/继续';
-    updateBigPlay(); updateResInfo(); renderList();
+    destroyHls(true);
+    if (activePlayer) {
+      activePlayer.pause(); activePlayer.removeAttribute('src'); activePlayer.load(); activePlayer.hidden = true; activePlayer.dataset.mediaId = '';
+    }
+    state.current = null;
+    $('empty-stage').hidden = false; $('decode-error').hidden = true;
+    $('now-name').textContent = '选择一个媒体项开始';
+    $('now-meta').textContent = '单击即播放，再次单击暂停/继续';
+    syncStripEnabled(); updateBigPlay(); updateResInfo(); renderList();
   }
-  // 「整理已观看」: organise every watched file in the current view, regardless of the current selection.
+
   async function organizeWatchedFromWorkspace() {
-    if (!state.source) { toast('请先选择源'); return; }
+    if (state.organizing) return;
+    if (!state.source) { toast('请先选择来源目录'); return; }
     const targetId = $('org-target') ? $('org-target').value : '';
-    if (!targetId) { toast('请先选择目标目录'); return; }
+    if (!targetId) { toast('请先选择整理目标'); return; }
     let ids = [];
     try { ids = await watchedIDsInScope(); } catch (e) { toast(e.message, true); return; }
-    if (!ids.length) { toast('当前目录没有已看的文件'); return; }
+    if (!ids.length) { toast('当前目录没有已看的媒体项'); return; }
     const targetName = $('org-target').selectedOptions[0] ? $('org-target').selectedOptions[0].textContent : targetId;
     const subdir = $('org-subdir') ? $('org-subdir').value.trim() : '';
-    const ok = await confirmModal('确认整理已观看', `将整理当前目录 ${ids.length} 个已看的文件到目标「${targetName}」${subdir ? ' / ' + subdir : ''}。`, '开始整理');
+    const ok = await confirmModal('确认整理已观看', `将整理当前目录 ${ids.length} 个已看媒体项到目标「${targetName}」${subdir ? ' / ' + subdir : ''}。`, '开始整理');
     if (!ok) return;
+    state.organizing = true;
+    syncStripEnabled();
+    updateBatchBar();
+    const prevIdx = state.current ? state.items.findIndex(i => i.id === state.current.id) : 0;
     const payload = { target_id: targetId, ids, subdir, suffix: !!($('org-dice') && $('org-dice').checked), confirm: true };
     try {
       const res = await api('/api/organize/run', { method: 'POST', body: payload });
-      toast('整理已开始 #' + res.batch_id);
-      while (true) {
-        await new Promise(r => setTimeout(r, 600));
-        const b = await api('/api/organize/batches/' + res.batch_id);
-        if (b.batch.status !== 'running') { toast('整理完成：' + b.batch.ok_count + ' 成功，' + b.batch.fail_count + ' 失败'); break; }
-      }
+      showLiveJob(`整理已启动 #${res.batch_id}…`, 5);
+      const b = await waitForBatch(res.batch_id);
+      toast(`整理完成：${b.ok_count} 成功，${b.fail_count} 失败`, b.fail_count > 0);
     } catch (e) { toast(e.message, true); }
-    state.checked.clear(); await loadBrowse(); ensureCurrentListed();
+    finally {
+      state.organizing = false;
+      state.checked.clear();
+      await loadSources().catch(() => {});
+      await loadBrowse().catch(() => {});
+      ensureCurrentListed(prevIdx);
+      syncStripEnabled();
+      updateBatchBar();
+    }
   }
+
   async function deleteFromWorkspace() {
-    if (!state.current) { toast('请先选择文件'); return; }
+    if (!state.current) { toast('请先选择媒体项'); return; }
     const item = state.current;
+    const prevIdx = state.items.findIndex(i => i.id === item.id);
     try {
       try { await api('/api/media/' + item.id, { method: 'DELETE' }); }
       catch (e) {
         if (!e.data || !e.data.need_confirm) throw e;
-        const ok = await confirmModal('确认彻底删除', '将永久删除文件「' + item.name + '」（' + fmtSize(item.size) + '），删除后不可恢复。', '彻底删除');
+        const ok = await confirmModal('确认彻底删除', `将永久删除磁盘文件「${item.name}」（${fmtSize(item.size)}），删除后不可恢复。`, '彻底删除');
         if (!ok) return;
         await api('/api/media/' + item.id + '?confirm=1', { method: 'DELETE' });
       }
       toast('已删除 ' + item.name);
-      activePlayer.pause(); activePlayer.removeAttribute('src'); activePlayer.hidden = true; activePlayer.dataset.mediaId = '';
-      $('empty-stage').hidden = false; state.current = null; state.checked.delete(item.id);
-      await loadBrowse(); if (state.items.length) selectMedia(state.items[0], true);
+      state.checked.delete(item.id);
+      await loadSources();
+      await loadBrowse();
+      ensureCurrentListed(prevIdx);
     } catch (e) { toast(e.message, true); }
   }
+
   async function deleteBatchFromWorkspace() {
     const ids = [...state.checked]; if (!ids.length) return;
+    const prevIdx = state.current ? state.items.findIndex(i => i.id === state.current.id) : 0;
     try {
       const body = { ids, action: 'delete', confirm: false };
       try { await api('/api/media/batch', { method: 'POST', body }); }
       catch (e) {
         if (!e.data || !e.data.need_confirm) throw e;
-        const ok = await confirmModal('确认批量彻底删除', '将永久删除 ' + (e.data.count || ids.length) + ' 个文件（' + fmtSize(e.data.total_size || 0) + '），删除后不可恢复。', '全部删除');
+        const ok = await confirmModal('确认批量彻底删除', `将永久删除 ${e.data.count || ids.length} 个磁盘文件（${fmtSize(e.data.total_size || 0)}），删除后不可恢复。`, '全部删除');
         if (!ok) return;
         body.confirm = true; await api('/api/media/batch', { method: 'POST', body });
       }
-      toast('已删除所选文件'); state.checked.clear(); await loadBrowse();
+      toast('已删除所选媒体项');
+      state.checked.clear();
+      await loadSources();
+      await loadBrowse();
+      ensureCurrentListed(prevIdx);
     } catch (e) { toast(e.message, true); }
   }
-    async function initTranscodeUI() {
+
+  async function initTranscodeUI() {
     try {
       const s = await api('/api/settings');
       const tc = (s.config || s).transcode || {};
-      if (tc.enabled && $('transcode-btn')) { $('transcode-btn').hidden = false; $('transcode-profile').hidden = false; $('decode-transcode-btn').hidden = false; }
-      else { $('decode-transcode-btn').hidden = true; }
+      if (tc.enabled && $('transcode-btn')) {
+        $('transcode-btn').hidden = false;
+        $('transcode-profile').hidden = false;
+        $('decode-transcode-btn').hidden = false;
+      } else if ($('decode-transcode-btn')) {
+        $('decode-transcode-btn').hidden = true;
+      }
     } catch { /* not configured */ }
     if ($('transcode-btn')) $('transcode-btn').onclick = () => startTranscode($('transcode-profile').value);
     if ($('decode-transcode-btn')) $('decode-transcode-btn').onclick = () => {
@@ -924,6 +1582,7 @@
       startTranscode(profile);
     };
   }
+
   let transcodeToken = 0;
   let activeHls = null;
   let activeHlsMeta = null;
@@ -941,8 +1600,9 @@
     activeHlsMeta = null;
   }
   window.addEventListener('beforeunload', () => destroyHls(true));
+
   async function startTranscode(profile) {
-    if (!state.current) { toast('请先选择文件'); return; }
+    if (!state.current) { toast('请先选择媒体项'); return; }
     if (activePlayer.tagName !== 'VIDEO') { toast('仅视频支持转码播放'); return; }
     const mediaID = state.current.id; const myToken = ++transcodeToken;
     const btn = $('transcode-btn'); const origText = '转码播放';
@@ -950,7 +1610,6 @@
     const hlsUrl = base + '/api/media/' + mediaID + '/hls/' + encodeURIComponent(profile) + '/index.m3u8';
     btn.disabled = true; btn.textContent = '连接实时流…';
     try {
-      // Preflight playlist to surface clear errors (disabled transcode, missing ffmpeg, etc.)
       const probeResp = await fetch(hlsUrl, { credentials: 'same-origin' });
       if (!probeResp.ok) {
         let msg = '实时转码启动失败 (' + probeResp.status + ')';
@@ -968,22 +1627,27 @@
           startPosition: resumeTime > 0 ? resumeTime : -1,
           maxBufferLength: 24,
           maxMaxBufferLength: 48,
+          manifestLoadingMaxRetry: 3,
+          levelLoadingMaxRetry: 3,
+          fragLoadingMaxRetry: 3,
+          manifestLoadingTimeOut: 20000,
+          levelLoadingTimeOut: 20000,
+          fragLoadingTimeOut: 45000,
         });
         activeHls = hls;
         hls.attachMedia(activePlayer);
         hls.on(window.Hls.Events.MEDIA_ATTACHED, () => { hls.loadSource(hlsUrl); });
         hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
           if (myToken !== transcodeToken) return;
+          applySavedPlayerSettings(activePlayer);
           activePlayer.play().catch(() => {});
           toast('已切换为 ' + profile + ' 实时转码流');
         });
         hls.on(window.Hls.Events.ERROR, (_, data) => {
           if (!data || !data.fatal) return;
-          if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
-            hls.startLoad();
-          } else if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
-            hls.recoverMediaError();
-          } else {
+          if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR) hls.startLoad();
+          else if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
+          else {
             destroyHls(true);
             toast('实时转码流播放中断：' + (data.details || '未知错误'), true);
           }
@@ -999,14 +1663,13 @@
         activePlayer.play().catch(() => {});
         toast('已切换为 ' + profile + ' 实时转码流');
       } else {
-        // Legacy browser fallback: offline MP4 transcode
         await api('/api/media/' + mediaID + '/transcode', { method: 'POST', body: { profile } });
         while (myToken === transcodeToken) {
           const st = await api('/api/media/' + mediaID + '/transcode?profile=' + encodeURIComponent(profile));
           btn.textContent = '转码中 ' + Math.round(st.progress || 0) + '%';
           if (st.status === 'done') {
             if (!state.current || state.current.id !== mediaID) break;
-            activePlayer.src = base + '/api/media/' + mediaID + '/stream?variant=' + encodeURIComponent(profile);
+            activePlayer.src = streamURL(mediaID, 'variant=' + encodeURIComponent(profile));
             activePlayer.load(); activePlayer.play().catch(() => {});
             toast('转码完成，已切换为 ' + profile + ' 播放');
             break;
@@ -1018,5 +1681,6 @@
     } catch (e) { toast(e.message, true); }
     finally { btn.disabled = false; btn.textContent = origText; }
   }
-  window.RM = { api, el, clear, toast, fmtSize, fmtTime, starsNode, state, loadSources, updatePreview, confirmModal };
+
+  window.RM = { api, el, clear, toast, fmtSize, fmtTime, starsNode, state, loadSources, updatePreview, confirmModal, applyTheme, onSSE };
 })();

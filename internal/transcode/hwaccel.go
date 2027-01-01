@@ -167,9 +167,10 @@ func probeVAAPIOnce(ctx context.Context, ffmpegBin, device string) bool {
 }
 
 // SupportsFullVAAPIDecode reports whether the input stream is likely decodable in hardware
-// on common Intel Gen8+ iGPUs (VAAPI iHD/i965) without hitting unsupported profile errors.
+// on common Intel Gen8+ iGPUs (VAAPI iHD/i965) without hitting unsupported profile errors
+// or accidentally upscaling videos whose dimensions were not probed.
 func SupportsFullVAAPIDecode(p MediaProbe) bool {
-	if p.VideoCodec == "" {
+	if p.VideoCodec == "" || p.Width <= 0 || p.Height <= 0 {
 		return false
 	}
 	// 10-bit/12-bit 4:2:2 or 4:4:4 often fail direct VAAPI decode -> scale_vaapi nv12 on older Gen9 iGPUs.

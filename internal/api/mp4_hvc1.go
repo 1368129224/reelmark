@@ -5,14 +5,51 @@ package api
 
 import (
 	"encoding/binary"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 )
 
 var hvc1FourCC = [4]byte{'h', 'v', 'c', '1'}
 
-const maxMP4BoxesScanned = 4096
+const (
+	maxMP4BoxesScanned  = 4096
+	maxHEV1CacheEntries = 2048
+)
+
+var (
+	hev1CacheMu sync.RWMutex
+	hev1Cache   = map[string][]int64{}
+)
+
+func lookupCachedHEV1Offsets(cacheKey string) ([]int64, bool) {
+	if cacheKey == "" {
+		return nil, false
+	}
+	hev1CacheMu.RLock()
+	offs, ok := hev1Cache[cacheKey]
+	hev1CacheMu.RUnlock()
+	return offs, ok
+}
+
+func storeCachedHEV1Offsets(cacheKey string, offs []int64) {
+	if cacheKey == "" {
+		return
+	}
+	hev1CacheMu.Lock()
+	if len(hev1Cache) >= maxHEV1CacheEntries {
+		// Simple bounded reset when full; scanning a few headers again costs <1ms.
+		clear(hev1Cache)
+	}
+	hev1Cache[cacheKey] = offs
+	hev1CacheMu.Unlock()
+}
+
+func makeHEV1CacheKey(absPath string, size, mtimeNS int64) string {
+	return fmt.Sprintf("%s|%d|%d", absPath, size, mtimeNS)
+}
 
 // needsAppleHEVCCompat reports whether the request comes from an Apple/AVFoundation client
 // (or explicitly asks for compat=apple) for an MP4/MOV stream where AVPlayer rejects hev1 tags.
@@ -44,11 +81,19 @@ func needsAppleHEVCCompat(r *http.Request, ext string) bool {
 // wrapAppleHEVC inspects only MP4 container boxes (skipping mdat) to find any hev1 sample entries
 // with an hvcC configuration box, returning a zero-copy ReadSeeker that presents them as hvc1.
 func wrapAppleHEVC(rs io.ReadSeeker, size int64) (io.ReadSeeker, bool) {
+	return wrapAppleHEVCCached(rs, size, "")
+}
+
+func wrapAppleHEVCCached(rs io.ReadSeeker, size int64, cacheKey string) (io.ReadSeeker, bool) {
 	if size < 32 {
 		return rs, false
 	}
-	offsets := findHEV1PatchOffsets(rs, size)
-	_, _ = rs.Seek(0, io.SeekStart)
+	offsets, hit := lookupCachedHEV1Offsets(cacheKey)
+	if !hit {
+		offsets = findHEV1PatchOffsets(rs, size)
+		_, _ = rs.Seek(0, io.SeekStart)
+		storeCachedHEV1Offsets(cacheKey, offsets)
+	}
 	if len(offsets) == 0 {
 		return rs, false
 	}
@@ -123,7 +168,6 @@ func scanMP4Boxes(rs io.ReadSeeker, start, end int64, depth int, visited *int, o
 }
 
 func scanSTSD(rs io.ReadSeeker, payloadStart, boxEnd int64, visited *int, out *[]int64) {
-	// stsd FullBox payload: 4-byte version+flags + 4-byte entry_count
 	if payloadStart+8 > boxEnd {
 		return
 	}
@@ -142,9 +186,7 @@ func scanSTSD(rs io.ReadSeeker, payloadStart, boxEnd int64, visited *int, out *[
 		if !ok || entryEnd <= pos {
 			break
 		}
-		// VisualSampleEntry has 78 bytes of fixed fields after its header before child boxes (e.g. hvcC).
 		if typ == "hev1" && entryPayload+78 <= entryEnd && hasChildBox(rs, entryPayload+78, entryEnd, "hvcC", visited) {
-			// The 4-byte box type sits immediately at pos+4 for both standard and 64-bit box headers.
 			*out = append(*out, pos+4)
 		}
 		pos = entryEnd

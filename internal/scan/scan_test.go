@@ -138,3 +138,68 @@ func waitDone(t *testing.T, m *Manager) {
 	}
 	t.Fatal("scan timed out")
 }
+
+func TestUnmountedRootDoesNotMarkLibraryMissingAndSymlinksWork(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src")
+	extDir := filepath.Join(dir, "external")
+	for _, p := range []string{src, extDir} {
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(src, "local.mp4"), []byte("local"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(extDir, "linked.mp4"), []byte("linked"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Symlink(extDir, filepath.Join(src, "sym_sub"))
+
+	db, err := store.Open(filepath.Join(dir, "data.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+
+	m := NewManager(db, nil)
+	sources := []config.Source{{ID: "main", Name: "主库", Path: src, Enabled: true}}
+
+	// 1. followSymlinks=false skips symlinked directory.
+	if _, err := m.Trigger(sources, dir, "", config.ScanConfig{}, false); err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, m)
+	resNoSym, _ := db.Browse(context.Background(), store.BrowseParams{SourceID: "main", Q: ".mp4", KeepOrganized: true})
+	if resNoSym.Total != 1 {
+		t.Fatalf("expected 1 item without followSymlinks, got %+v", resNoSym)
+	}
+
+	// 2. followSymlinks=true traverses symlinked directory without infinite loops.
+	if _, err := m.Trigger(sources, dir, "", config.ScanConfig{}, true); err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, m)
+	resSym, _ := db.Browse(context.Background(), store.BrowseParams{SourceID: "main", Q: ".mp4", KeepOrganized: true})
+	if resSym.Total != 2 {
+		t.Fatalf("expected 2 items with followSymlinks, got %+v", resSym)
+	}
+
+	// 3. Simulate unmounted source root (missing root directory): existing items must stay 'present', not 'missing'.
+	if err := os.RemoveAll(src); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Trigger(sources, dir, "", config.ScanConfig{}, true); err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, m)
+	if m.Status().Error == "" {
+		t.Fatalf("expected scan error when source root is missing: %+v", m.Status())
+	}
+	resAfter, _ := db.Browse(context.Background(), store.BrowseParams{SourceID: "main", Q: ".mp4", KeepOrganized: true})
+	for _, it := range resAfter.Items {
+		if it.Status != "present" {
+			t.Fatalf("unmounted root wrongly marked item missing: %+v", it)
+		}
+	}
+}

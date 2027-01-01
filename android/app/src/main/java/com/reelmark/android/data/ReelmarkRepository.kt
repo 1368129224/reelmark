@@ -245,7 +245,7 @@ class ReelmarkRepository(
         watched: Boolean,
     ): MediaItem {
         client.api.setWatched(item.id, WatchedRequest(watched))
-        return item.copy(watched = watched)
+        return item.copy(watched = watched, position = if (watched) item.position else 0.0)
     }
 
     suspend fun deleteMedia(mediaId: Long) {

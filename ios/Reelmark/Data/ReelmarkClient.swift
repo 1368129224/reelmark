@@ -27,6 +27,8 @@ enum ReelmarkAPIError: LocalizedError {
 }
 
 final class ReelmarkClient {
+    static let maxTimeoutRetries = 3
+
     let normalizedBaseUrl: String
     private let tokenProvider: () -> String
     private let session: URLSession
@@ -93,12 +95,39 @@ final class ReelmarkClient {
             req.httpBody = try encoder.encode(AnyEncodable(body))
         }
 
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: req)
-        } catch {
-            throw ReelmarkAPIError.network(error)
+        let canRetry = method.uppercased() == "GET" || method.uppercased() == "HEAD"
+        let maxRetries = canRetry ? ReelmarkClient.maxTimeoutRetries : 0
+
+        var data = Data()
+        var response: URLResponse?
+        var lastError: Error?
+
+        for attempt in 0 ... maxRetries {
+            do {
+                let (d, resp) = try await session.data(for: req)
+                if let http = resp as? HTTPURLResponse,
+                   canRetry,
+                   [408, 502, 503, 504].contains(http.statusCode),
+                   attempt < maxRetries
+                {
+                    let backoffNs = UInt64(min(2000, 200 * (attempt + 1))) * 1_000_000
+                    try? await Task.sleep(nanoseconds: backoffNs)
+                    continue
+                }
+                data = d
+                response = resp
+                lastError = nil
+                break
+            } catch {
+                lastError = error
+                if attempt >= maxRetries { break }
+                let backoffNs = UInt64(min(2000, 200 * (attempt + 1))) * 1_000_000
+                try? await Task.sleep(nanoseconds: backoffNs)
+            }
+        }
+
+        if let lastError = lastError {
+            throw ReelmarkAPIError.network(lastError)
         }
 
         guard let http = response as? HTTPURLResponse else {
@@ -106,11 +135,16 @@ final class ReelmarkClient {
         }
 
         guard (200 ..< 300).contains(http.statusCode) else {
-            if let parsed = try? decoder.decode(ApiErrorBody.self, from: data),
-               let msg = parsed.error,
-               !msg.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            {
-                throw ReelmarkAPIError.httpError(statusCode: http.statusCode, message: msg)
+            if let parsed = try? decoder.decode(ApiErrorBody.self, from: data) {
+                if let msg = parsed.error, !msg.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    throw ReelmarkAPIError.httpError(statusCode: http.statusCode, message: msg)
+                }
+                if let errs = parsed.errors {
+                    let joined = errs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: "；")
+                    if !joined.isEmpty {
+                        throw ReelmarkAPIError.httpError(statusCode: http.statusCode, message: joined)
+                    }
+                }
             }
             throw ReelmarkAPIError.httpError(statusCode: http.statusCode, message: "HTTP \(http.statusCode)")
         }

@@ -32,11 +32,11 @@ class SessionStore(
         val enabled = prefs.getBoolean(KEY_TRANSCODE_ENABLED, false)
         val rawQuality = prefs.getString(KEY_STREAM_QUALITY, "orig") ?: "orig"
         val lastProfile = prefs.getString(KEY_LAST_TRANSCODE_PROFILE, "720p") ?: "720p"
-        val safeLast = if (lastProfile == "1080p" || lastProfile == "720p") lastProfile else "720p"
+        val safeLast = if (lastProfile == "1080p" || lastProfile == "720p" || lastProfile == "540p") lastProfile else "720p"
         val safeQuality =
             when {
                 !enabled -> "orig"
-                rawQuality == "1080p" || rawQuality == "720p" -> rawQuality
+                rawQuality == "1080p" || rawQuality == "720p" || rawQuality == "540p" -> rawQuality
                 else -> safeLast
             }
         return SavedSession(

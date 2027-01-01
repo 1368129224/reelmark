@@ -13,13 +13,15 @@ import (
 
 func templateFuncs() template.FuncMap {
 	return template.FuncMap{
-		"pad": func(n int, s string) string {
+		"pad": func(n int, v any) string {
+			s := fmt.Sprint(v)
 			for len([]rune(s)) < n {
 				s = "0" + s
 			}
 			return s
 		},
-		"trunc": func(n int, s string) string {
+		"trunc": func(n int, v any) string {
+			s := fmt.Sprint(v)
 			r := []rune(s)
 			if n >= 0 && len(r) > n {
 				return string(r[:n])

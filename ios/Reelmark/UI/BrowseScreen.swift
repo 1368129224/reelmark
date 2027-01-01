@@ -3,9 +3,20 @@ import SwiftUI
 private let filterOptions: [(key: String, label: String)] = [
     ("", "全部"),
     ("unwatched", "未看"),
+    ("watching", "在看"),
     ("watched", "已看"),
     ("unrated", "未评"),
     ("rated", "已评"),
+    ("organized", "已整理"),
+]
+
+private let sortOptions: [(field: String, order: String, label: String)] = [
+    ("name", "asc", "名称 ↑"),
+    ("name", "desc", "名称 ↓"),
+    ("mtime", "desc", "最新 ↓"),
+    ("rating", "desc", "评分 ↓"),
+    ("size", "desc", "大小 ↓"),
+    ("duration", "desc", "时长 ↓"),
 ]
 
 struct BrowseScreen: View {
@@ -13,6 +24,7 @@ struct BrowseScreen: View {
     @State private var organizeSheetOpen = false
     @State private var batchRateSheetOpen = false
     @State private var searchExpanded = false
+    @State private var logoutConfirmOpen = false
 
     private var selectedSource: SourceStat? {
         vm.sources.first(where: { $0.id == vm.selectedSourceId })
@@ -67,6 +79,14 @@ struct BrowseScreen: View {
                 organizeSheetOpen = false
                 vm.batchOrganizeSelected(targetId: targetId)
             }
+        }
+        .alert("确认退出登录", isPresented: $logoutConfirmOpen) {
+            Button("取消", role: .cancel) {}
+            Button("退出登录", role: .destructive) {
+                vm.logout()
+            }
+        } message: {
+            Text("退出后需要重新输入密码连接服务器，确定退出吗？")
         }
     }
 
@@ -132,6 +152,26 @@ struct BrowseScreen: View {
                     .frame(width: 34, height: 34)
             }
 
+            Menu {
+                ForEach(sortOptions, id: \.label) { opt in
+                    Button {
+                        vm.setSort(field: opt.field, order: opt.order)
+                    } label: {
+                        HStack {
+                            Text(opt.label)
+                            if vm.sortField == opt.field && vm.sortOrder == opt.order {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+            } label: {
+                Image(systemName: "arrow.up.arrow.down")
+                    .font(.system(size: 16))
+                    .foregroundColor(ReelTheme.textPrimary)
+                    .frame(width: 34, height: 34)
+            }
+
             Button {
                 vm.refreshBrowse()
             } label: {
@@ -142,7 +182,7 @@ struct BrowseScreen: View {
             }
 
             Button {
-                vm.logout()
+                logoutConfirmOpen = true
             } label: {
                 Image(systemName: "rectangle.portrait.and.arrow.right")
                     .font(.system(size: 17))
@@ -451,6 +491,27 @@ struct BrowseScreen: View {
                                 onToggleCheck: { vm.toggleSelect(item.id) },
                                 onPlay: { vm.openPlayer(index: idx) }
                             )
+                        }
+
+                        if vm.items.count < vm.totalItems {
+                            Button {
+                                vm.loadMoreBrowse()
+                            } label: {
+                                HStack(spacing: 8) {
+                                    if vm.loadingMore {
+                                        ProgressView()
+                                            .scaleEffect(0.8)
+                                    }
+                                    Text(vm.loadingMore ? "加载中…" : "加载更多（已显示 \(vm.items.count) / \(vm.totalItems)）")
+                                        .font(.subheadline.weight(.medium))
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(ReelTheme.surface)
+                                .foregroundColor(ReelTheme.accent)
+                                .cornerRadius(12)
+                            }
+                            .disabled(vm.loadingMore)
                         }
                     }
                     .padding(12)

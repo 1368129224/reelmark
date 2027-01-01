@@ -43,11 +43,11 @@ final class SessionStore {
         let enabled = defaults.bool(forKey: Keys.transcodeEnabled)
         let rawQuality = defaults.string(forKey: Keys.streamQuality) ?? "orig"
         let rawLast = defaults.string(forKey: Keys.lastTranscodeProfile) ?? "720p"
-        let safeLast = (rawLast == "1080p" || rawLast == "720p") ? rawLast : "720p"
+        let safeLast = (rawLast == "1080p" || rawLast == "720p" || rawLast == "540p") ? rawLast : "720p"
         let safeQuality: String
         if !enabled {
             safeQuality = "orig"
-        } else if rawQuality == "1080p" || rawQuality == "720p" {
+        } else if rawQuality == "1080p" || rawQuality == "720p" || rawQuality == "540p" {
             safeQuality = rawQuality
         } else {
             safeQuality = safeLast

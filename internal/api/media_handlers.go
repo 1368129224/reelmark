@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"net/http"
 	"os"
@@ -21,6 +22,7 @@ import (
 	"github.com/1368129224/reelmark/internal/naming"
 	"github.com/1368129224/reelmark/internal/organize"
 	"github.com/1368129224/reelmark/internal/store"
+	"github.com/1368129224/reelmark/internal/transcode"
 )
 
 var mediaMIME = map[string]string{
@@ -56,6 +58,52 @@ func (s *Server) handleMediaGet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, m)
 }
 
+func (s *Server) handleMediaThumb(w http.ResponseWriter, r *http.Request) {
+	m, ok := s.mediaFromPath(w, r)
+	if !ok {
+		return
+	}
+	if m.Status == "deleted" || m.Kind == "audio" {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	etag := fmt.Sprintf(`"thumb-%d-%x"`, m.ID, m.Mtime)
+	if inm := strings.TrimSpace(r.Header.Get("If-None-Match")); inm == etag {
+		w.Header().Set("ETag", etag)
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	src, err := s.mediaAbs(m)
+	if err != nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	thumbPath, err := s.transcoder.Thumbs().Ensure(r.Context(), m.ID, m.Mtime, src, m.Duration)
+	if err != nil {
+		if errors.Is(err, transcode.ErrThumbUnavailable) {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	f, err := os.Open(thumbPath) // #nosec G304 -- generated in cache/thumbs
+	if err != nil {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	defer func() { _ = f.Close() }()
+	st, err := f.Stat()
+	if err != nil {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "private, max-age=86400")
+	http.ServeContent(w, r, "thumb.jpg", st.ModTime(), f)
+}
+
 func (s *Server) mediaFromPath(w http.ResponseWriter, r *http.Request) (store.Media, bool) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
@@ -75,6 +123,10 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if m.Status == "deleted" {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "文件已删除"})
+		return
+	}
 	if variant := r.URL.Query().Get("variant"); variant != "" {
 		s.serveTranscodeVariant(w, r, m, variant)
 		return
@@ -86,7 +138,9 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	}
 	st, err := os.Lstat(p) // #nosec G304 -- SafeJoin confined
 	if err != nil || !st.Mode().IsRegular() {
-		s.db.MarkMissingPath(r.Context(), m.ID)
+		if err != nil && os.IsNotExist(err) {
+			s.db.MarkMissingPath(r.Context(), m.ID)
+		}
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "源文件不存在"})
 		return
 	}
@@ -112,7 +166,8 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	var content io.ReadSeeker = f
 	etagSuffix := ""
 	if needsAppleHEVCCompat(r, m.Ext) {
-		if wrapped, patched := wrapAppleHEVC(f, st.Size()); patched {
+		cacheKey := makeHEV1CacheKey(p, st.Size(), st.ModTime().UnixNano())
+		if wrapped, patched := wrapAppleHEVCCached(f, st.Size(), cacheKey); patched {
 			content = wrapped
 			etagSuffix = "-hvc1"
 		}
@@ -151,7 +206,7 @@ func (s *Server) handleOrgMeta(w http.ResponseWriter, r *http.Request) {
 		Tag    string `json:"tag"`
 		Name   string `json:"name"`
 		Stars  *int   `json:"stars"`
-		Suffix bool   `json:"suffix"`
+		Suffix *bool  `json:"suffix"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
@@ -161,12 +216,19 @@ func (s *Server) handleOrgMeta(w http.ResponseWriter, r *http.Request) {
 	if body.Stars != nil {
 		stars = *body.Stars
 	}
-	updated, err := s.db.SetOrgMeta(r.Context(), m.ID, body.Tag, body.Name, stars, body.Suffix)
+	suffix := m.RandomSuffix
+	if body.Suffix != nil {
+		suffix = *body.Suffix
+	}
+	updated, err := s.db.SetOrgMeta(r.Context(), m.ID, body.Tag, body.Name, stars, suffix)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "org_tag": updated.OrgTag, "org_stars": updated.OrgStars, "title": updated.Title})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "org_tag": updated.OrgTag, "org_stars": updated.OrgStars,
+		"title": updated.Title, "random_suffix": updated.RandomSuffix,
+	})
 }
 
 func (s *Server) handleSetWatched(w http.ResponseWriter, r *http.Request) {
@@ -204,9 +266,14 @@ func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body progressBody
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil || body.Position < 0 || body.Duration < 0 {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil ||
+		math.IsNaN(body.Position) || math.IsInf(body.Position, 0) || body.Position < 0 ||
+		math.IsNaN(body.Duration) || math.IsInf(body.Duration, 0) || body.Duration < 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "进度参数不合法"})
 		return
+	}
+	if body.Width > 0 && body.Height > 0 && (m.Width == 0 || m.Height == 0) {
+		_ = s.db.UpdateMediaMeta(r.Context(), m.ID, body.Duration, body.Width, body.Height)
 	}
 	// Server-side rate limit: at most once per second per file except state-changing events.
 	cfgNow := s.Config()
@@ -280,10 +347,6 @@ func (s *Server) handleBatch(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "updated": n, "failed": []any{}})
 	case "tag":
 		tag := strings.TrimSpace(body.Tag)
-		if tag == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "批量分类不能为空"})
-			return
-		}
 		n, err := s.db.SetOrgTag(r.Context(), body.IDs, tag)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -334,7 +397,17 @@ func (s *Server) handleBatch(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": deleted, "failed": failed})
 	case "organize":
-		id, err := s.organizer.Enqueue(organize.Params{IDs: body.IDs, TargetID: body.TargetID})
+		p := organize.Params{IDs: body.IDs, TargetID: body.TargetID, Confirm: body.Confirm}
+		if s.Config().Organize.ConfirmOrganize && !body.Confirm {
+			plan, err := s.organizer.Preview(p)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusConflict, map[string]any{"need_confirm": true, "count": plan.Count, "total_size": plan.TotalSize})
+			return
+		}
+		id, err := s.organizer.Enqueue(p)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return

@@ -2,6 +2,34 @@
 (() => {
   'use strict';
 
+  const activeInstances = new Set();
+
+  // Single shared document listeners eliminate listener leaks across card re-renders.
+  document.addEventListener('pointerdown', (e) => {
+    for (const inst of [...activeInstances]) {
+      if (!inst.container.isConnected) {
+        activeInstances.delete(inst);
+        continue;
+      }
+      if (!inst.panel.hidden && !inst.container.contains(e.target)) {
+        inst.hide();
+      }
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    for (const inst of [...activeInstances]) {
+      if (!inst.container.isConnected) {
+        activeInstances.delete(inst);
+        continue;
+      }
+      if (!inst.panel.hidden && inst.container.contains(document.activeElement)) {
+        inst.hide();
+      }
+    }
+  });
+
   function parentAbsPath(p) {
     const clean = String(p || '').replace(/\/+$/, '');
     if (!clean || clean === '/') return '';
@@ -10,7 +38,7 @@
     return clean.slice(0, idx);
   }
 
-  function attach(input, opts) {
+  function attach(input, opts = {}) {
     const RM = window.RM;
     const { api, el, clear } = RM;
     const container = opts.host || el('div', { class: 'path-dropdown-host' });
@@ -18,9 +46,12 @@
       input.parentNode.insertBefore(container, input);
       container.append(input);
     }
+    // Ensure idempotent single panel per host.
+    for (const old of container.querySelectorAll(':scope > .path-dropdown')) {
+      old.remove();
+    }
 
     const panel = el('div', { class: 'path-dropdown', hidden: true });
-    // Prevent clicking buttons inside the dropdown from blurring the input before click fires.
     panel.addEventListener('mousedown', (e) => {
       if (e.target.tagName !== 'INPUT') e.preventDefault();
     });
@@ -49,23 +80,30 @@
     let sub = '';
     let timer = null;
 
+    function hide() {
+      panel.hidden = true;
+      if (typeof opts.hide === 'function') opts.hide();
+    }
+
+    const inst = { container, panel, hide };
+    activeInstances.add(inst);
+
     input.addEventListener('input', () => { browseRoot = ''; sub = ''; schedule(); });
     input.addEventListener('focus', () => { browseRoot = ''; sub = ''; schedule(); });
-    document.addEventListener('pointerdown', (e) => {
-      if (!container.contains(e.target) && !panel.hidden) hide();
-    });
-    input.addEventListener('keydown', (e) => { if (e.key === 'Escape') hide(); });
     input.addEventListener('blur', () => {
       setTimeout(() => { if (!container.contains(document.activeElement)) hide(); }, 150);
     });
+    newInput.addEventListener('blur', () => {
+      setTimeout(() => { if (!container.contains(document.activeElement)) hide(); }, 150);
+    });
+    newInput.onkeydown = (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); createBtn.click(); }
+      else if (e.key === 'Escape') { e.preventDefault(); hide(); input.focus(); }
+    };
 
-    function hide() {
-      panel.hidden = true;
-      if (opts && typeof opts.hide === 'function') opts.hide();
-    }
     function schedule() {
       clearTimeout(timer);
-      timer = setTimeout(load, 160);
+      timer = setTimeout(load, 150);
     }
     function activeRoot() {
       return (browseRoot || input.value).trim();
@@ -86,15 +124,26 @@
         clear(crumbs);
         hostHint.hidden = true;
         errBox.textContent = e.message;
+        const parent = parentAbsPath(root);
+        upBtn.disabled = !parent;
+        upBtn.onclick = () => { if (parent) { browseRoot = parent; sub = ''; load(); } };
+        pickBtn.disabled = true;
+        pickBtn.onclick = null;
         createBtn.onclick = async () => {
           const name = newInput.value.trim();
-          if (!name) { errBox.textContent = '请输入新文件夹名称'; return; }
+          if (!name) { errBox.textContent = '请输入新文件夹名称'; newInput.focus(); return; }
+          if (name.includes('/') || name.includes('\\') || name === '.' || name === '..') {
+            errBox.textContent = '文件夹名称不能包含 / 或 \\';
+            return;
+          }
           try {
-            const r = await api('/api/dirs/mkdir', { method: 'POST', body: { root, sub: '', name } });
+            const baseParent = parent || '/';
+            const r = await api('/api/dirs/mkdir', { method: 'POST', body: { root: baseParent, sub: '', name } });
+            newInput.value = '';
             choose(r.abs_path);
           } catch (err) { errBox.textContent = err.message; }
         };
-        list.append(el('div', { class: 'muted', text: '目录不存在，可在上方输入名称点「新建并选中」创建。' }));
+        list.append(el('div', { class: 'muted', style: 'padding:.35rem', text: '目录尚不存在，可点「↑ 上一级」浏览父目录，或在上方新建。' }));
         panel.hidden = false;
       }
     }
@@ -114,32 +163,37 @@
       const parent = parentAbsPath(data.abs_path);
       upBtn.disabled = !parent;
       upBtn.onclick = () => { if (parent) { browseRoot = parent; sub = ''; load(); } };
+      pickBtn.disabled = false;
       pickBtn.onclick = () => choose(data.abs_path);
       createBtn.onclick = async () => {
         const name = newInput.value.trim();
         if (!name) { errBox.textContent = '请输入新文件夹名称'; newInput.focus(); return; }
+        if (name.includes('/') || name.includes('\\') || name === '.' || name === '..') {
+          errBox.textContent = '文件夹名称不能包含 / 或 \\';
+          return;
+        }
         try {
-          const r = await api('/api/dirs/mkdir', { method: 'POST', body: { root: data.root, sub, name } });
+          const r = await api('/api/dirs/mkdir', { method: 'POST', body: { root: data.abs_path || data.root, sub: '', name } });
           newInput.value = '';
           choose(r.abs_path);
         } catch (e) { errBox.textContent = e.message; }
       };
-      newInput.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); createBtn.click(); } };
 
       clear(list);
       const dirs = data.dirs || [];
-      if (!dirs.length) list.append(el('div', { class: 'muted', text: '当前目录下没有子文件夹，可在上方新建或点「选择当前目录」。' }));
+      if (!dirs.length) list.append(el('div', { class: 'muted', style: 'padding:.35rem', text: '当前目录下没有子文件夹，可在上方新建或点「选择当前目录」。' }));
       for (const d of dirs) {
+        const enter = () => { browseRoot = d.abs_path; sub = ''; load(); };
         list.append(el('div', { class: 'dir-item' }, [
           el('button', {
             type: 'button',
             class: 'dir-name-btn',
             text: `📁 ${d.name}`,
-            title: d.host_path ? `宿主机：${d.host_path}` : d.abs_path,
-            onclick: () => choose(d.abs_path),
+            title: d.host_path ? `点击进入子目录 · 宿主机：${d.host_path}` : `点击进入 ${d.abs_path}`,
+            onclick: enter,
           }),
           el('div', { style: 'display:flex;gap:.35rem' }, [
-            el('button', { type: 'button', class: 'ghost small', text: '进入', onclick: () => { browseRoot = d.abs_path; sub = ''; load(); } }),
+            el('button', { type: 'button', class: 'ghost small', text: '进入 ›', onclick: enter }),
             el('button', { type: 'button', class: 'small', text: '选择', onclick: () => choose(d.abs_path) }),
           ]),
         ]));
@@ -152,7 +206,7 @@
       sub = '';
       input.dispatchEvent(new Event('input', { bubbles: true }));
       hide();
-      if (opts && typeof opts.onChoose === 'function') opts.onChoose(absPath);
+      if (typeof opts.onChoose === 'function') opts.onChoose(absPath);
     }
 
     return { hide, load };

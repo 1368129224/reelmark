@@ -7,62 +7,84 @@
 </head>
 <body class="m-body">
 <div class="m-shell">
-  <!-- 主屏幕：只保留源切换、搜索筛选和文件列表 -->
   <header class="m-top">
     <div class="m-top-row">
       <strong class="m-brand">reelmark</strong>
       <span id="m-summary" class="m-count-pill">…</span>
+      <span id="global-scan-badge" class="live-pill" hidden></span>
       <span class="m-flex-spacer"></span>
+      <button id="m-refresh" class="ghost small" type="button" title="刷新列表" aria-label="刷新">↻</button>
+      <button id="theme-btn" class="ghost small" type="button" title="切换深浅主题">🌙</button>
       <button id="m-open-tools" class="ghost small" type="button" aria-label="管理与设置">管理</button>
     </div>
     <div class="m-top-row m-source-search">
-      <select id="m-source" aria-label="源目录"></select>
-      <input id="m-search" type="search" placeholder="搜索文件名…" aria-label="搜索文件名">
+      <select id="m-source" aria-label="来源目录"></select>
+      <input id="m-search" type="search" placeholder="搜索文件名、标题或分类…" aria-label="搜索媒体">
     </div>
-    <div class="m-chips" role="group" aria-label="筛选">
-      <button type="button" class="m-chip active" data-filter="">全部</button>
-      <button type="button" class="m-chip" data-filter="unwatched">未看</button>
-      <button type="button" class="m-chip" data-filter="watched">已看</button>
-      <button type="button" class="m-chip" data-filter="unrated">未评分</button>
+    <div class="m-filter-row">
+      <div class="m-chips" role="group" aria-label="筛选">
+        <button type="button" class="m-chip active" data-filter="">全部</button>
+        <button type="button" class="m-chip" data-filter="unwatched">未看</button>
+        <button type="button" class="m-chip" data-filter="watching">在看</button>
+        <button type="button" class="m-chip" data-filter="watched">已看</button>
+        <button type="button" class="m-chip" data-filter="unrated">未评</button>
+        <button type="button" class="m-chip" data-filter="organized">已整理</button>
+      </div>
+      <select id="m-sort" class="m-sort-select" aria-label="排序">
+        <option value="name:asc">名称 ↑</option>
+        <option value="mtime:desc">最新 ↓</option>
+        <option value="rating:desc">评分 ↓</option>
+        <option value="size:desc">大小 ↓</option>
+        <option value="duration:desc">时长 ↓</option>
+      </select>
     </div>
   </header>
   <div class="m-crumb-row">
     <div class="breadcrumb" id="m-breadcrumb"></div>
   </div>
   <main id="m-list" class="m-list"></main>
+  <button id="m-load-more" class="ghost m-load-more" type="button" hidden>加载更多</button>
 </div>
 
-<!-- 播放卡片：点文件后才打开 -->
+<!-- 播放卡片：支持左右滑切集、下拉关闭 -->
 <div id="m-player-modal" class="m-sheet-backdrop" hidden>
-  <section class="m-sheet" role="dialog" aria-modal="true" aria-label="播放与评分">
+  <section id="m-player-sheet" class="m-sheet" role="dialog" aria-modal="true" aria-label="播放与评分">
+    <div class="m-sheet-handle" id="m-sheet-handle" aria-hidden="true"></div>
     <div class="m-sheet-head">
       <button id="m-prev" class="ghost small" type="button" title="上一个">⏮</button>
       <div id="m-now-title" class="m-now-title">未选择</div>
       <button id="m-next" class="ghost small" type="button" title="下一个">⏭</button>
       <button id="m-close-player" class="ghost small m-close-btn" type="button" aria-label="关闭">✕</button>
     </div>
-    <div class="m-player">
+    <div class="m-player" id="m-player-box">
       <video id="m-video" controls playsinline preload="metadata" hidden></video>
       <audio id="m-audio" controls preload="metadata" hidden></audio>
       <button id="m-big-play" class="m-big-play" type="button" hidden>▶ 播放</button>
-      <div id="m-play-error" class="m-play-error" hidden>浏览器无法直接解码 <a id="m-download" target="_blank" rel="noopener">下载原文件</a> <button id="m-decode-transcode" class="small" type="button" hidden>转码播放</button></div>
+      <div id="m-play-error" class="m-play-error" hidden>浏览器无法直接解码 <a id="m-download" target="_blank" rel="noopener">下载原文件</a> <button id="m-decode-transcode" class="small" type="button" hidden>实时转码播放</button></div>
+    </div>
+    <div class="m-player-controls-row">
+      <label class="inline-ctrl">速度 <select id="m-speed"><option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label>
+      <label class="inline-ctrl"><input id="m-loop" type="checkbox"> 循环</label>
+      <select id="m-quality" class="small" hidden aria-label="画质"><option value="orig">原画</option><option value="540p">540p</option><option value="720p">720p</option><option value="1080p">1080p</option></select>
+      <span class="m-flex-spacer"></span>
+      <span id="m-res-info" class="muted" style="font-size:.76rem"></span>
     </div>
     <div class="m-rate-row">
       <div id="m-stars" class="stars big"></div>
-      <select id="m-quality" class="small" hidden aria-label="画质"><option value="orig">原画</option><option value="540p">540p</option><option value="720p">720p</option><option value="1080p">1080p</option></select>
       <button id="m-seen" class="ghost" type="button" disabled>标为已看</button>
     </div>
     <details id="m-org-details" class="m-org-details">
-      <summary>整理选项（分类、名字、目标位置）</summary>
+      <summary>整理选项（分类、标题、目标位置）</summary>
       <div class="m-field-grid">
-        <label>分类(tag)<input id="m-tag" type="text" placeholder="tag"></label>
-        <label class="m-name-field">名字<span class="m-name-row"><input id="m-name-input" type="text" placeholder="名字"><button id="m-org-meta-save" class="ghost small" type="button">保存</button></span></label>
+        <label>分类 (Tag)<input id="m-tag" list="m-tag-list" type="text" placeholder="分类"></label>
+        <label class="m-name-field">归档标题<span class="m-name-row"><input id="m-name-input" type="text" placeholder="标题"><button id="m-org-meta-save" class="ghost small" type="button">保存</button></span></label>
       </div>
       <div class="m-target-row">
-        <select id="m-target" aria-label="目标目录"></select>
-        <input id="m-subdir" placeholder="额外子目录(可选)" aria-label="额外子目录">
+        <select id="m-target" aria-label="整理目标"></select>
+        <input id="m-subdir" placeholder="附加子目录(可选)" aria-label="附加子目录">
         <button id="m-newdir" class="ghost small" type="button" title="选择或新建子目录">📁</button>
       </div>
+      <div style="margin-top:.4rem"><label class="inline-ctrl muted"><input id="m-dice" type="checkbox"> 🎲 整理时追加 6 位随机后缀</label></div>
       <div class="m-preview">预览：<code id="m-preview">4星-未分类-未命名.mp4</code></div>
       <div class="m-preview">落点：<code id="m-dst-preview">—</code><span id="m-dst-warn" class="warn-text"></span></div>
     </details>
@@ -73,7 +95,7 @@
   </section>
 </div>
 
-<!-- 管理面板：收纳批量整理、扫描、目标根路径与跳转 -->
+<!-- 管理面板 -->
 <div id="m-tools-modal" class="m-sheet-backdrop" hidden>
   <section class="m-sheet m-tools-sheet" role="dialog" aria-modal="true" aria-label="管理与设置">
     <div class="m-sheet-head">
@@ -82,16 +104,16 @@
     </div>
     <div class="m-tools-group">
       <h3>批量与扫描</h3>
-      <button id="m-organize-watched" class="m-wide-btn" type="button">整理当前目录已看且达标视频</button>
-      <button id="m-scan" class="ghost m-wide-btn" type="button">扫描当前源</button>
+      <button id="m-organize-watched" class="m-wide-btn" type="button">整理当前目录已看且达标媒体</button>
+      <button id="m-scan" class="ghost m-wide-btn" type="button">扫描当前来源目录</button>
       <div id="m-org-status" class="muted small-text"></div>
     </div>
     <div class="m-tools-group">
-      <h3>目标根路径</h3>
-      <label class="m-block-label">目标<select id="m-root-target"></select></label>
+      <h3>整理目标根目录</h3>
+      <label class="m-block-label">整理目标<select id="m-root-target"></select></label>
       <label class="m-block-label">容器内路径<input id="m-target-root" type="text" placeholder="/media/target1"></label>
       <div class="m-tools-btns">
-        <button id="m-target-root-browse" class="ghost small" type="button">选择/新建</button>
+        <button id="m-target-root-browse" class="ghost small" type="button">📁 浏览 / 新建</button>
         <button id="m-target-root-save" class="small" type="button">保存路径</button>
       </div>
     </div>
@@ -106,6 +128,7 @@
     </div>
   </section>
 </div>
+<datalist id="m-tag-list"></datalist>
 <div id="toast" class="toast" hidden></div>
 <script src="./static/api.js" defer></script><script src="./static/hls.min.js" defer></script><script src="./static/app.js" defer></script><script src="./static/pathpicker.js" defer></script><script src="./static/mobile.js" defer></script>
 </body>

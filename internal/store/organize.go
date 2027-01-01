@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"path"
 	"time"
 )
 
@@ -23,6 +24,7 @@ type OrganizeBatch struct {
 }
 
 type OrganizeItem struct {
+	RowID      int64  `json:"-"`
 	BatchID    int64  `json:"-"`
 	MediaID    int64  `json:"media_id"`
 	SrcPath    string `json:"src_path"`
@@ -32,12 +34,6 @@ type OrganizeItem struct {
 	Size       int64  `json:"size"`
 	Error      string `json:"error"`
 	UndoneAt   int64  `json:"undone_at"`
-}
-
-func (s *Store) EnsureOrganizeColumns(ctx context.Context) {
-	_, _ = s.db.ExecContext(ctx, `ALTER TABLE organize_item ADD COLUMN src_root TEXT NOT NULL DEFAULT ''`)
-	_, _ = s.db.ExecContext(ctx, `ALTER TABLE organize_item ADD COLUMN target_root TEXT NOT NULL DEFAULT ''`)
-	_, _ = s.db.ExecContext(ctx, `ALTER TABLE organize_batch ADD COLUMN total INTEGER NOT NULL DEFAULT 0`)
 }
 
 func (s *Store) CreateBatch(ctx context.Context, b OrganizeBatch) (int64, error) {
@@ -68,10 +64,10 @@ func (s *Store) ListBatches(ctx context.Context, page, size int) ([]OrganizeBatc
 		size = 30
 	}
 	var total int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM organize_batch`).Scan(&total); err != nil {
+	if err := s.rdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM organize_batch`).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id,created_at,target_id,mode,rule_json,ok_count,fail_count,status,total FROM organize_batch ORDER BY id DESC LIMIT ? OFFSET ?`, size, (page-1)*size)
+	rows, err := s.rdb.QueryContext(ctx, `SELECT id,created_at,target_id,mode,rule_json,ok_count,fail_count,status,total FROM organize_batch ORDER BY id DESC LIMIT ? OFFSET ?`, size, (page-1)*size)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -89,7 +85,7 @@ func (s *Store) ListBatches(ctx context.Context, page, size int) ([]OrganizeBatc
 
 func (s *Store) GetBatch(ctx context.Context, id int64) (OrganizeBatch, []OrganizeItem, error) {
 	var b OrganizeBatch
-	err := s.db.QueryRowContext(ctx, `SELECT id,created_at,target_id,mode,rule_json,ok_count,fail_count,status,total FROM organize_batch WHERE id=?`, id).
+	err := s.rdb.QueryRowContext(ctx, `SELECT id,created_at,target_id,mode,rule_json,ok_count,fail_count,status,total FROM organize_batch WHERE id=?`, id).
 		Scan(&b.ID, &b.CreatedAt, &b.TargetID, &b.Mode, &b.RuleJSON, &b.OKCount, &b.FailCount, &b.Status, &b.Total)
 	if errors.Is(err, sql.ErrNoRows) {
 		return b, nil, ErrNotFound
@@ -97,7 +93,7 @@ func (s *Store) GetBatch(ctx context.Context, id int64) (OrganizeBatch, []Organi
 	if err != nil {
 		return b, nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT batch_id,media_id,src_path,dst_path,src_root,target_root,size,error,undone_at FROM organize_item WHERE batch_id=? ORDER BY rowid`, id)
+	rows, err := s.rdb.QueryContext(ctx, `SELECT rowid,batch_id,media_id,src_path,dst_path,src_root,target_root,size,error,undone_at FROM organize_item WHERE batch_id=? ORDER BY rowid`, id)
 	if err != nil {
 		return b, nil, err
 	}
@@ -105,7 +101,7 @@ func (s *Store) GetBatch(ctx context.Context, id int64) (OrganizeBatch, []Organi
 	var items []OrganizeItem
 	for rows.Next() {
 		var it OrganizeItem
-		if err := rows.Scan(&it.BatchID, &it.MediaID, &it.SrcPath, &it.DstPath, &it.SrcRoot, &it.TargetRoot, &it.Size, &it.Error, &it.UndoneAt); err != nil {
+		if err := rows.Scan(&it.RowID, &it.BatchID, &it.MediaID, &it.SrcPath, &it.DstPath, &it.SrcRoot, &it.TargetRoot, &it.Size, &it.Error, &it.UndoneAt); err != nil {
 			return b, nil, err
 		}
 		items = append(items, it)
@@ -113,14 +109,29 @@ func (s *Store) GetBatch(ctx context.Context, id int64) (OrganizeBatch, []Organi
 	return b, items, rows.Err()
 }
 
+func (s *Store) MarkItemUndoneByRowID(ctx context.Context, rowID int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE organize_item SET undone_at=? WHERE rowid=?`, time.Now().Unix(), rowID)
+	return err
+}
+
 func (s *Store) MarkItemUndone(ctx context.Context, batchID int64, idx int) error {
-	// Match by rowid order through a subquery for this batch index.
 	_, err := s.db.ExecContext(ctx, `UPDATE organize_item SET undone_at=? WHERE rowid = (SELECT rowid FROM organize_item WHERE batch_id=? ORDER BY rowid LIMIT 1 OFFSET ?)`,
 		time.Now().Unix(), batchID, idx)
 	return err
 }
 
-func (s *Store) RestoreAfterUndo(ctx context.Context, mediaID int64) error {
+// RestoreAfterUndo marks media unorganized and, if newRelPath is non-empty, updates rel_path/parent_dir
+// (e.g. when undo had to rename due to a new colliding file at the original path).
+func (s *Store) RestoreAfterUndo(ctx context.Context, mediaID int64, newRelPath string) error {
+	if newRelPath != "" {
+		parent := path.Dir(newRelPath)
+		if parent == "." || parent == "/" {
+			parent = ""
+		}
+		_, err := s.db.ExecContext(ctx, `UPDATE media SET status='present', rel_path=?, parent_dir=?, organized=0, organized_to='', organized_at=0 WHERE id=?`,
+			newRelPath, parent, mediaID)
+		return err
+	}
 	_, err := s.db.ExecContext(ctx, `UPDATE media SET status='present', organized=0, organized_to='', organized_at=0 WHERE id=?`, mediaID)
 	return err
 }

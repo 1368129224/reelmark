@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"time"
 )
 
 type sseEvent struct {
@@ -16,22 +17,30 @@ type sseEvent struct {
 }
 
 type sseHub struct {
-	mu   sync.Mutex
+	mu   sync.RWMutex
 	subs map[chan sseEvent]struct{}
 }
 
 func newSSEHub() *sseHub { return &sseHub{subs: map[chan sseEvent]struct{}{}} }
 
 func (h *sseHub) publish(name string, v any) {
+	// Zero allocation / zero JSON marshaling when no SSE subscribers are connected.
+	h.mu.RLock()
+	hasSubs := len(h.subs) > 0
+	h.mu.RUnlock()
+	if !hasSubs {
+		return
+	}
 	b, err := json.Marshal(v)
 	if err != nil {
 		return
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	msg := sseEvent{name, string(b)}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
 	for ch := range h.subs {
 		select {
-		case ch <- sseEvent{name, string(b)}:
+		case ch <- msg:
 		default:
 		}
 	}
@@ -48,7 +57,8 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
-	ch := make(chan sseEvent, 32)
+	w.Header().Set("X-Accel-Buffering", "no")
+	ch := make(chan sseEvent, 128)
 	s.hub.mu.Lock()
 	s.hub.subs[ch] = struct{}{}
 	s.hub.mu.Unlock()
@@ -59,10 +69,15 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	}()
 	_, _ = fmt.Fprint(w, ": connected\n\n")
 	fl.Flush()
+	ping := time.NewTicker(20 * time.Second)
+	defer ping.Stop()
 	for {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-ping.C:
+			_, _ = fmt.Fprint(w, ": keepalive\n\n")
+			fl.Flush()
 		case ev := <-ch:
 			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.name, ev.data)
 			fl.Flush()

@@ -6,6 +6,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 )
@@ -22,7 +23,7 @@ func (s *Store) SetRating(ctx context.Context, ids []int64, stars int) (int, err
 	now := time.Now().Unix()
 	n := 0
 	for _, id := range ids {
-		r, err := tx.ExecContext(ctx, `UPDATE media SET rating=?, rated_at=CASE WHEN ?>0 THEN ? ELSE 0 END WHERE id=? AND status!='deleted'`, stars, stars, now, id)
+		r, err := tx.ExecContext(ctx, `UPDATE media SET rating=?, org_stars=?, rated_at=CASE WHEN ?>0 THEN ? ELSE 0 END WHERE id=? AND status!='deleted'`, stars, stars, stars, now, id)
 		if err != nil {
 			return n, err
 		}
@@ -93,9 +94,9 @@ func (s *Store) SetWatched(ctx context.Context, ids []int64, watched bool, reset
 	n := 0
 	for _, id := range ids {
 		w := 0
-		wat := 0
+		wat := int64(0)
 		if watched {
-			w, wat = 1, int(now)
+			w, wat = 1, now
 		}
 		q := `UPDATE media SET watched=?, watched_at=?`
 		args := []any{w, wat}
@@ -114,49 +115,94 @@ func (s *Store) SetWatched(ctx context.Context, ids []int64, watched bool, reset
 	return n, tx.Commit()
 }
 
+func cleanFiniteFloat(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		return 0
+	}
+	return v
+}
+
 func (s *Store) UpdateProgressWithDuration(ctx context.Context, id int64, position, duration float64, savePosition bool, threshold float64, markNow bool) (Media, error) {
 	cur, err := s.GetMedia(ctx, id)
 	if err != nil {
 		return cur, err
 	}
-	if position < 0 {
-		position = 0
-	}
+	position = cleanFiniteFloat(position)
+	duration = cleanFiniteFloat(duration)
 	if duration <= 0 {
 		duration = cur.Duration
-	} else if cur.Duration != duration {
-		_, _ = s.db.ExecContext(ctx, `UPDATE media SET duration=? WHERE id=?`, duration, id)
+	}
+	if duration > 0 && position > duration {
+		position = duration
 	}
 	if threshold >= 0 {
 		watched := cur.Watched
 		wat := cur.WatchedAt
-		if markNow || (threshold == 0 && position > 0) || (threshold > 0 && duration > 0 && position/duration >= threshold) {
+		playCount := cur.PlayCount
+		reached := markNow || (threshold == 0 && position > 0) || (threshold > 0 && duration > 0 && position/duration >= threshold)
+		if reached {
+			if !watched || wat == 0 {
+				wat = time.Now().Unix()
+			}
+			if !watched || markNow {
+				if !watched {
+					playCount++
+				} else if markNow && duration > 0 && position/duration >= 0.98 {
+					playCount++
+				}
+			}
 			watched = true
-			wat = time.Now().Unix()
 		}
 		pos := cur.Position
 		if savePosition {
-			pos = position
+			// Inspired by Stash: once playback reaches >= 98% or explicitly ends, reset resume position to 0
+			// so re-opening starts from the beginning rather than the final frame.
+			if duration > 0 && position/duration >= 0.98 && markNow {
+				pos = 0
+			} else {
+				pos = position
+			}
 		}
-		_, err = s.db.ExecContext(ctx, `UPDATE media SET position=?, duration=?, watched=?, watched_at=? WHERE id=?`, pos, duration, boolInt(watched), wat, id)
+		_, err = s.db.ExecContext(ctx, `UPDATE media SET position=?, duration=?, watched=?, watched_at=?, play_count=? WHERE id=?`,
+			pos, duration, boolInt(watched), wat, playCount, id)
 		if err != nil {
 			return cur, err
 		}
-		cur.Position, cur.Watched, cur.WatchedAt = pos, watched, wat
+		cur.Position, cur.Watched, cur.WatchedAt, cur.PlayCount = pos, watched, wat, playCount
+	} else if duration != cur.Duration && duration > 0 {
+		_, err = s.db.ExecContext(ctx, `UPDATE media SET duration=? WHERE id=?`, duration, id)
+		if err != nil {
+			return cur, err
+		}
 	}
 	cur.Duration = duration
 	return cur, nil
 }
 
 func (s *Store) UpdateMediaMeta(ctx context.Context, id int64, duration float64, width, height int) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE media SET duration=?, width=?, height=? WHERE id=?`, duration, width, height, id)
+	duration = cleanFiniteFloat(duration)
+	if width < 0 {
+		width = 0
+	}
+	if height < 0 {
+		height = 0
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE media SET
+		duration = CASE WHEN ?>0 THEN ? ELSE duration END,
+		width = CASE WHEN ?>0 THEN ? ELSE width END,
+		height = CASE WHEN ?>0 THEN ? ELSE height END
+		WHERE id=?`, duration, duration, width, width, height, height, id)
 	return err
 }
 
 func (s *Store) MarkDeleted(ctx context.Context, id int64, to string, status string) error {
 	now := time.Now().Unix()
-	_, err := s.db.ExecContext(ctx, `UPDATE media SET status=?, organized_to=?, organized_at=?, deleted_at=?, organized=CASE WHEN ?='organized' THEN 1 ELSE organized END WHERE id=?`,
-		status, to, now, now, status, id)
+	if status == "organized" {
+		_, err := s.db.ExecContext(ctx, `UPDATE media SET status='organized', organized=1, organized_to=?, organized_at=? WHERE id=?`, to, now, id)
+		return err
+	}
+	// Preserve existing organized_to / organized_at audit trail when deleting a file.
+	_, err := s.db.ExecContext(ctx, `UPDATE media SET status=?, deleted_at=? WHERE id=?`, status, now, id)
 	return err
 }
 
@@ -182,7 +228,7 @@ func (s *Store) MediaCandidates(ctx context.Context, sourceID, dir string, minSt
 	if !includeOrganized {
 		where = append(where, "organized=0 AND status!='organized'")
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+mediaCols+` FROM media WHERE `+strings.Join(where, " AND ")+` ORDER BY source_id, rel_path`, args...)
+	rows, err := s.rdb.QueryContext(ctx, `SELECT `+mediaCols+` FROM media WHERE `+strings.Join(where, " AND ")+` ORDER BY source_id, rel_path`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -198,8 +244,8 @@ func (s *Store) MediaCandidates(ctx context.Context, sourceID, dir string, minSt
 	return out, rows.Err()
 }
 
-// SetOrgMeta persists per-file organise fields (category/tag, name, stars/suffix flag).
-// Empty tag/name or zero stars clear the stored value so it falls back to defaults.
+// SetOrgMeta persists per-file organise fields (category/tag, title, stars, and random_suffix preference).
+// Empty tag/name clear the stored value so it falls back to defaults.
 func (s *Store) SetOrgMeta(ctx context.Context, id int64, tag, title string, stars int, suffix bool) (Media, error) {
 	cur, err := s.GetMedia(ctx, id)
 	if err != nil {
@@ -210,8 +256,10 @@ func (s *Store) SetOrgMeta(ctx context.Context, id int64, tag, title string, sta
 	}
 	tag = strings.TrimSpace(tag)
 	title = strings.TrimSpace(title)
-	cur.Title = title
-	cur.OrgTag, cur.OrgStars = tag, stars
-	_, err = s.db.ExecContext(ctx, `UPDATE media SET org_tag=?, org_stars=?, title=? WHERE id=?`, tag, stars, cur.Title, id)
-	return cur, err
+	_, err = s.db.ExecContext(ctx, `UPDATE media SET org_tag=?, org_stars=?, title=?, random_suffix=? WHERE id=? AND status!='deleted'`,
+		tag, stars, title, boolInt(suffix), id)
+	if err != nil {
+		return cur, err
+	}
+	return s.GetMedia(ctx, id)
 }

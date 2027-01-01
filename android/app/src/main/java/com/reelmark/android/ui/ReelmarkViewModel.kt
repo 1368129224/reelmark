@@ -9,6 +9,7 @@ import com.reelmark.android.data.ReelmarkRepository
 import com.reelmark.android.data.UpdateManifest
 import com.reelmark.android.data.api.SavedSession
 import com.reelmark.android.data.api.SessionStore
+import com.reelmark.android.data.model.Capabilities
 import com.reelmark.android.data.model.DirBrowseResponse
 import com.reelmark.android.data.model.DirMkdirResponse
 import com.reelmark.android.data.model.MediaItem
@@ -55,10 +56,15 @@ data class ReelmarkUiState(
     val dirs: List<String> = emptyList(),
     val items: List<MediaItem> = emptyList(),
     val totalItems: Int = 0,
+    val currentPage: Int = 1,
+    val loadingMore: Boolean = false,
     val selectedIds: Set<Long> = emptySet(),
     val batchBusy: Boolean = false,
     val filter: String = "",
+    val sortField: String = "name",
+    val sortOrder: String = "asc",
     val searchQuery: String = "",
+    val capabilities: Capabilities = Capabilities(),
     val browseLoading: Boolean = false,
     val browseError: String = "",
     // Player state
@@ -127,7 +133,7 @@ class ReelmarkViewModel(
         val targetQuality =
             if (enabled) {
                 val cur = _uiState.value.streamQuality
-                if (cur == "1080p" || cur == "720p") cur else lastTranscodeProfile
+                if (cur == "1080p" || cur == "720p" || cur == "540p") cur else lastTranscodeProfile
             } else {
                 "orig"
             }
@@ -137,7 +143,7 @@ class ReelmarkViewModel(
     fun setStreamQuality(quality: String) {
         val normalized =
             when (quality) {
-                "1080p", "720p" -> quality
+                "1080p", "720p", "540p" -> quality
                 else -> "orig"
             }
         val enabled = normalized != "orig"
@@ -176,7 +182,8 @@ class ReelmarkViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(browseLoading = true, browseError = "") }
             runCatching { repository.verifySession() }
-                .onSuccess {
+                .onSuccess { me ->
+                    _uiState.update { it.copy(capabilities = me.capabilities) }
                     loadSourcesAndBrowse()
                 }.onFailure { err ->
                     if (err is HttpException && err.code() == 401) {
@@ -263,6 +270,9 @@ class ReelmarkViewModel(
                             loginLoading = false,
                             loginError = "",
                         )
+                    }
+                    runCatching { repository.verifySession() }.onSuccess { me ->
+                        _uiState.update { it.copy(capabilities = me.capabilities) }
                     }
                     loadSourcesAndBrowse()
                 }.onFailure { err ->
@@ -369,7 +379,16 @@ class ReelmarkViewModel(
 
     fun setFilter(filter: String) {
         if (filter == _uiState.value.filter) return
-        _uiState.update { it.copy(filter = filter) }
+        _uiState.update { it.copy(filter = filter, selectedIds = emptySet()) }
+        viewModelScope.launch { fetchBrowse(sourceId = _uiState.value.selectedSourceId, dir = _uiState.value.currentDir) }
+    }
+
+    fun setSort(
+        sortField: String,
+        sortOrder: String,
+    ) {
+        if (sortField == _uiState.value.sortField && sortOrder == _uiState.value.sortOrder) return
+        _uiState.update { it.copy(sortField = sortField, sortOrder = sortOrder) }
         viewModelScope.launch { fetchBrowse(sourceId = _uiState.value.selectedSourceId, dir = _uiState.value.currentDir) }
     }
 
@@ -379,6 +398,41 @@ class ReelmarkViewModel(
 
     fun submitSearch() {
         viewModelScope.launch { fetchBrowse(sourceId = _uiState.value.selectedSourceId, dir = _uiState.value.currentDir) }
+    }
+
+    fun loadMoreBrowse() {
+        val state = _uiState.value
+        if (state.loadingMore || state.browseLoading || state.items.size >= state.totalItems || state.selectedSourceId.isBlank()) return
+        val nextPage = state.currentPage + 1
+        viewModelScope.launch {
+            _uiState.update { it.copy(loadingMore = true) }
+            runCatching {
+                repository.browse(
+                    sourceId = state.selectedSourceId,
+                    path = state.currentDir,
+                    query = state.searchQuery.trim(),
+                    filter = state.filter,
+                    sort = state.sortField,
+                    order = state.sortOrder,
+                    page = nextPage,
+                    pageSize = 200,
+                )
+            }.onSuccess { res ->
+                _uiState.update { cur ->
+                    val seen = cur.items.map { it.id }.toSet()
+                    val appended = cur.items + res.items.filterNot { it.id in seen }
+                    cur.copy(
+                        items = appended,
+                        totalItems = res.total,
+                        currentPage = nextPage,
+                        loadingMore = false,
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(loadingMore = false, toastMessage = "加载更多失败：${repository.formatError(err)}") }
+                if (err is HttpException && err.code() == 401) handleAuthOrError(err)
+            }
+        }
     }
 
     fun refreshBrowse() {
@@ -397,8 +451,10 @@ class ReelmarkViewModel(
                 path = dir,
                 query = state.searchQuery.trim(),
                 filter = state.filter,
+                sort = state.sortField,
+                order = state.sortOrder,
                 page = 1,
-                pageSize = 300,
+                pageSize = 200,
             )
         }.onSuccess { res ->
             _uiState.update {
@@ -408,6 +464,7 @@ class ReelmarkViewModel(
                     dirs = res.dirs,
                     items = res.items,
                     totalItems = res.total,
+                    currentPage = 1,
                     browseLoading = false,
                     browseError = "",
                 )
@@ -766,15 +823,71 @@ class ReelmarkViewModel(
 
     fun toggleWatched(item: MediaItem) {
         val next = !item.watched
-        replaceItem(item.copy(watched = next))
+        replaceItem(item.copy(watched = next, position = if (next) item.position else 0.0))
         _uiState.update { it.copy(toastMessage = if (next) "已标为已看" else "已标为未看") }
         viewModelScope.launch {
             runCatching { repository.toggleWatched(item, next) }
                 .onSuccess { replaceItem(it) }
                 .onFailure { err ->
                     replaceItem(item)
-                    _uiState.update { it.copy(toastMessage = "更新失败：${repository.formatError(err)}") }
+                    if (err is HttpException && err.code() == 401) {
+                        handleAuthOrError(err)
+                    } else {
+                        _uiState.update { it.copy(toastMessage = "更新失败：${repository.formatError(err)}") }
+                    }
                 }
+        }
+    }
+
+    fun organizeSingleMedia(
+        item: MediaItem,
+        targetId: String,
+    ) {
+        if (targetId.isBlank() || _uiState.value.batchBusy) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(batchBusy = true, toastMessage = "正在整理…") }
+            runCatching {
+                val batchId = repository.runOrganize(targetId = targetId, ids = listOf(item.id))
+                var batch = repository.getOrganizeBatch(batchId)
+                var attempts = 0
+                while (batch.status == "running" && attempts < 180) {
+                    delay(500L)
+                    batch = repository.getOrganizeBatch(batchId)
+                    attempts++
+                }
+                batch
+            }.onSuccess { batch ->
+                _uiState.update { state ->
+                    val remaining =
+                        if (batch.mode == "move" &&
+                            batch.okCount > 0
+                        ) {
+                            state.items.filterNot { it.id == item.id }
+                        } else {
+                            state.items
+                        }
+                    val nextScreen = if (remaining.isEmpty() && state.screen == AppScreen.PLAYER) AppScreen.BROWSE else state.screen
+                    val nextIdx = if (remaining.isEmpty()) 0 else state.playerCurrentIndex.coerceIn(0, remaining.lastIndex)
+                    state.copy(
+                        screen = nextScreen,
+                        items = remaining,
+                        totalItems =
+                            if (batch.mode == "move" &&
+                                batch.okCount > 0
+                            ) {
+                                (state.totalItems - 1).coerceAtLeast(0)
+                            } else {
+                                state.totalItems
+                            },
+                        playerCurrentIndex = nextIdx,
+                        batchBusy = false,
+                        toastMessage = if (batch.okCount > 0) "整理完成" else "整理失败（${batch.failCount} 项失败）",
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(batchBusy = false, toastMessage = "整理失败：${repository.formatError(err)}") }
+                if (err is HttpException && err.code() == 401) handleAuthOrError(err)
+            }
         }
     }
 

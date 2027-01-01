@@ -2,28 +2,77 @@
 <html lang="zh-CN">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>整理中心 · reelmark</title><link rel="stylesheet" href="./static/app.css"></head>
 <body>
-<header class="topbar"><a class="brand" href="./files">reelmark</a><nav class="nav"><a href="./files">工作区</a><a class="active" href="./organize">整理中心</a><a href="./settings">设置</a><a href="./m">手机版</a></nav><div class="top-actions"><button id="theme-btn" class="ghost small" type="button" title="切换主题">🌙</button><button id="logout-btn" class="ghost small" type="button">退出</button></div></header>
+<header class="topbar">
+  <a class="brand" href="./files">reelmark</a>
+  <nav class="nav"><a href="./files">工作区</a><a class="active" href="./organize">整理中心</a><a href="./settings">设置</a><a href="./m">手机版</a></nav>
+  <div class="top-actions">
+    <span id="global-scan-badge" class="live-pill" hidden></span>
+    <button id="theme-btn" class="ghost small" type="button" title="切换主题">🌙</button>
+    <button id="logout-btn" class="ghost small" type="button">退出</button>
+  </div>
+</header>
 <div id="toast" class="toast" hidden></div>
 <main class="page">
   <section class="card">
-    <div class="section-title"><h2>整理已看且已打分的视频</h2><span id="scan-status" class="muted"></span></div>
+    <div class="section-title"><h2>批量规则整理与归档预览</h2><span id="scan-status" class="muted"></span></div>
     <div class="grid-form">
-      <label>源范围<select id="o-source"><option value="">全部源</option></select></label>
-      <label>目录范围（留空全部）<input id="o-dir" placeholder="如 tags/走光"></label>
-      <label>最低评分<select id="o-min-stars"><option value="1">≥ 1 星</option><option value="2">≥ 2 星</option><option value="3">≥ 3 星</option><option value="4">≥ 4 星</option><option value="5">= 5 星</option></select></label>
-      <label class="check-label"><input id="o-only-watched" type="checkbox" checked> 仅已观看</label>
-      <label>目标目录<select id="o-target"></select></label>
-      <label>方式<select id="o-mode"><option value="move">移动（源文件移走）</option><option value="copy">复制（源文件保留）</option></select></label>
-      <label>冲突策略<select id="o-conflict"><option value="rename">重命名 (n)</option><option value="suffix">随机后缀</option><option value="skip">跳过</option><option value="overwrite">覆盖（谨慎）</option></select></label>
-      <label>文件名模板<input id="o-template" value="{{ .Stars }}星-{{ .Tag }}-{{ .Name }}" spellcheck="false"></label>
-      <label>子目录模板（可选，如 {{ .Tag }} 按分类建子目录）<input id="o-subdir-template" placeholder="如 {{ .Tag }}" spellcheck="false"></label>
+      <label>来源目录<select id="o-source"><option value="">全部启用源</option></select></label>
+      <label>子目录范围（留空全部）
+        <div class="input-with-btn">
+          <input id="o-dir" placeholder="如 精选目录">
+          <button id="o-dir-clear" class="ghost small" type="button" title="清空目录限制">✕</button>
+        </div>
+      </label>
+      <label>最低评分
+        <select id="o-min-stars">
+          <option value="0">≥ 0 星（含未评分）</option>
+          <option value="1" selected>≥ 1 星</option>
+          <option value="2">≥ 2 星</option>
+          <option value="3">≥ 3 星</option>
+          <option value="4">≥ 4 星</option>
+          <option value="5">= 5 星</option>
+        </select>
+      </label>
+      <label class="check-label"><input id="o-only-watched" type="checkbox" checked> 仅已看媒体</label>
+      <label>整理目标<select id="o-target"></select></label>
+      <label>整理方式<select id="o-mode"><option value="move">移动（源文件移走）</option><option value="copy">复制（源文件保留）</option></select></label>
+      <label>冲突策略<select id="o-conflict"><option value="rename">重命名 (1)</option><option value="suffix">碰撞加随机后缀</option><option value="skip">跳过已存在</option><option value="overwrite">覆盖已存在（谨慎）</option></select></label>
+      <label>文件名模板
+        <input id="o-template" value="{{ .Stars }}星-{{ .Tag }}-{{ .Name }}" spellcheck="false">
+        <div id="o-tpl-chips" class="cfg-chip-row"></div>
+      </label>
+      <label>子目录模板（可选，如 {{ .Tag }} 按分类建目录）
+        <input id="o-subdir-template" placeholder="如 {{ .Tag }}" spellcheck="false">
+        <div id="o-sub-chips" class="cfg-chip-row"></div>
+      </label>
     </div>
-    <div class="toolbar" style="margin-top:1rem"><button id="o-preview" class="ghost" type="button">预览计划</button><button id="o-run" type="button">开始整理</button><label class="muted"><input id="o-all-plan" type="checkbox" checked> 选择全部预览项</label><span id="o-summary" class="muted"></span></div>
+    <div class="cfg-preview-box" style="margin-top:.85rem">
+      <span class="cfg-preview-label">📁 模板落盘示例：</span>
+      <code id="o-live-preview" class="cfg-preview-path">正在计算示例…</code>
+      <span id="o-live-preview-err" class="fail-text" hidden></span>
+    </div>
+    <div class="toolbar" style="margin-top:1rem">
+      <button id="o-preview" class="ghost" type="button">生成预览计划</button>
+      <button id="o-run" type="button">开始整理</button>
+      <label class="muted" style="display:inline-flex;align-items:center;gap:.35rem;cursor:pointer"><input id="o-all-plan" type="checkbox" checked> 全选预览项</label>
+      <span id="o-summary" class="muted"></span>
+      <span id="o-stale-warn" class="warn-text" hidden>⚠ 筛选或模板已修改，请重新点击「生成预览计划」</span>
+    </div>
+    <div id="o-job-progress" class="live-job-bar" style="margin:0 0 .8rem" hidden>
+      <div class="live-job-text" id="o-job-text">正在执行…</div>
+      <div class="progress-track"><div class="progress-fill" id="o-job-fill" style="width:0%"></div></div>
+    </div>
+    <div id="o-job-failures" class="cfg-card-alert fail-text" style="margin-bottom:.8rem" hidden></div>
     <div id="o-plan-box" class="table-wrap"></div>
   </section>
   <section class="card">
-    <div class="section-title"><h2>整理历史</h2><button id="o-refresh-history" class="ghost small">刷新</button></div>
-    <div id="o-history"></div>
+    <div class="section-title"><h2>整理批次历史与一键撤销</h2><button id="o-refresh-history" class="ghost small" type="button">刷新</button></div>
+    <div id="o-history" class="table-wrap"></div>
+    <div id="o-history-pager" class="pager" style="border-top:0;padding:.6rem 0 0" hidden>
+      <button id="o-hist-prev" class="ghost small" type="button">上一页</button>
+      <span id="o-hist-page" class="muted"></span>
+      <button id="o-hist-next" class="ghost small" type="button">下一页</button>
+    </div>
   </section>
 </main>
 <script src="./static/api.js" defer></script><script src="./static/app.js" defer></script><script src="./static/organize.js" defer></script>

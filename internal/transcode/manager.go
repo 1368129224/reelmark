@@ -51,7 +51,9 @@ type Manager struct {
 	queue    chan task
 	mu       sync.Mutex
 	active   map[int64]bool
+	rerun    map[int64]task
 	hls      *HLSManager
+	thumbs   *ThumbManager
 }
 
 type Capabilities struct {
@@ -66,13 +68,21 @@ type Capabilities struct {
 func New(db *store.Store, cacheDir string, cfgFn func() *config.Config, absFn func(int64) (string, float64, error), emit func(string, any)) *Manager {
 	db.MarkInterruptedTranscodes(context.Background())
 	return &Manager{
-		db: db, cacheDir: cacheDir, cfgFn: cfgFn, absFn: absFn, emit: emit,
-		queue: make(chan task, 256), active: map[int64]bool{},
-		hls: NewHLSManager(cacheDir, cfgFn, absFn),
+		db:       db,
+		cacheDir: cacheDir,
+		cfgFn:    cfgFn,
+		absFn:    absFn,
+		emit:     emit,
+		queue:    make(chan task, 256),
+		active:   map[int64]bool{},
+		rerun:    map[int64]task{},
+		hls:      NewHLSManager(cacheDir, cfgFn, absFn),
+		thumbs:   NewThumbManager(cacheDir, cfgFn),
 	}
 }
 
-func (m *Manager) HLS() *HLSManager { return m.hls }
+func (m *Manager) HLS() *HLSManager       { return m.hls }
+func (m *Manager) Thumbs() *ThumbManager  { return m.thumbs }
 
 func (m *Manager) Capabilities(ctx context.Context) Capabilities {
 	cfg := m.cfgFn().Transcode
@@ -147,6 +157,14 @@ func (m *Manager) Status(mediaID int64, profile string) (store.Transcode, error)
 	return t, nil
 }
 
+// TouchVariant refreshes LRU mtime on an existing cached MP4 variant when streamed.
+func (m *Manager) TouchVariant(outPath string) {
+	if outPath != "" {
+		now := time.Now()
+		_ = os.Chtimes(outPath, now, now)
+	}
+}
+
 func (m *Manager) Trigger(ctx context.Context, mediaID int64, profileName string, force bool) (store.Transcode, error) {
 	cfg := m.cfgFn().Transcode
 	if !cfg.Enabled {
@@ -165,7 +183,8 @@ func (m *Manager) Trigger(ctx context.Context, mediaID int64, profileName string
 	existing, err := m.db.GetTranscode(ctx, mediaID, profileName)
 	if err == nil && !force {
 		if existing.Status == "done" && regularFileExists(existing.OutPath) {
-			_ = os.Chtimes(existing.OutPath, time.Now(), time.Now())
+			now := time.Now()
+			_ = os.Chtimes(existing.OutPath, now, now)
 			return existing, nil
 		}
 		if existing.Status == "queued" || existing.Status == "running" {
@@ -176,25 +195,64 @@ func (m *Manager) Trigger(ctx context.Context, mediaID int64, profileName string
 	if err != nil {
 		return store.Transcode{}, err
 	}
+	if isAudioOnlyExt(src) {
+		return store.Transcode{}, errors.New("纯音频文件无需视频转码，请使用原画直连播放")
+	}
 	out := filepath.Join(m.cacheDir, strconv.FormatInt(mediaID, 10), profileName, "out.mp4")
 	row, err := m.db.UpsertTranscodeQueued(ctx, mediaID, profileName, out)
 	if err != nil {
 		return row, err
 	}
+	job := task{id: row.ID, mediaID: mediaID, profile: profileName, src: src, dst: out, duration: dur}
+	enqueueNow := false
 	m.mu.Lock()
-	if !m.active[row.ID] {
+	if m.active[row.ID] {
+		if force {
+			m.rerun[row.ID] = job
+		}
+	} else {
 		m.active[row.ID] = true
-		m.queue <- task{id: row.ID, mediaID: mediaID, profile: profileName, src: src, dst: out, duration: dur}
+		enqueueNow = true
 	}
 	m.mu.Unlock()
+
+	if enqueueNow {
+		select {
+		case m.queue <- job:
+		case <-ctx.Done():
+			m.mu.Lock()
+			delete(m.active, row.ID)
+			m.mu.Unlock()
+			return row, ctx.Err()
+		default:
+			m.mu.Lock()
+			delete(m.active, row.ID)
+			m.mu.Unlock()
+			return row, errors.New("转码队列已满，请稍后重试")
+		}
+	}
 	return row, nil
 }
 
 func (m *Manager) runOne(ctx context.Context, t task) {
 	defer func() {
 		m.mu.Lock()
-		delete(m.active, t.id)
+		next, hasRerun := m.rerun[t.id]
+		if hasRerun {
+			delete(m.rerun, t.id)
+		} else {
+			delete(m.active, t.id)
+		}
 		m.mu.Unlock()
+		if hasRerun && ctx.Err() == nil {
+			select {
+			case m.queue <- next:
+			default:
+				m.mu.Lock()
+				delete(m.active, t.id)
+				m.mu.Unlock()
+			}
+		}
 	}()
 	p := Profiles[t.profile]
 	dir := filepath.Dir(t.dst)
@@ -209,7 +267,13 @@ func (m *Manager) runOne(ctx context.Context, t task) {
 	if bin == "" {
 		bin = "ffmpeg"
 	}
-	probe, _ := ProbeMedia(ctx, bin, t.src)
+	probe, probeErr := ProbeMedia(ctx, bin, t.src)
+	if probeErr == nil && probe.VideoCodec == "" {
+		msg := "该媒体不含视频轨"
+		_ = m.db.UpdateTranscode(context.Background(), t.id, "failed", 0, msg, true)
+		m.publish(t.id, t.mediaID, t.profile, "failed", 0, msg)
+		return
+	}
 	if t.duration <= 0 && probe.Duration > 0 {
 		t.duration = probe.Duration
 	}
@@ -241,14 +305,16 @@ func (m *Manager) runOne(ctx context.Context, t task) {
 		return
 	}
 	if err := os.Rename(tmp, t.dst); err != nil {
+		_ = os.Remove(tmp)
 		_ = m.db.UpdateTranscode(context.Background(), t.id, "failed", 0, err.Error(), true)
+		m.publish(t.id, t.mediaID, t.profile, "failed", 0, err.Error())
 		return
 	}
 	now := time.Now()
 	_ = os.Chtimes(t.dst, now, now)
-	m.Cleanup()
 	_ = m.db.UpdateTranscode(context.Background(), t.id, "done", 100, "", true)
 	m.publish(t.id, t.mediaID, t.profile, "done", 100, "")
+	m.Cleanup(t.dst)
 }
 
 func (m *Manager) runOneMode(ctx context.Context, t task, p Profile, bin, device string, mode HWMode, probe MediaProbe, tmp string) (string, error) {
@@ -264,6 +330,7 @@ func (m *Manager) runOneMode(ctx context.Context, t task, p Profile, bin, device
 	ctxTimeout, cancel := context.WithTimeout(ctx, 6*time.Hour)
 	defer cancel()
 	cmd := exec.CommandContext(ctxTimeout, bin, args...) // #nosec G204 -- binary from operator config, fixed args
+	setupProcGroup(cmd)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return "", err
@@ -273,6 +340,11 @@ func (m *Manager) runOneMode(ctx context.Context, t task, p Profile, bin, device
 	if err := cmd.Start(); err != nil {
 		return "", err
 	}
+	defer func() {
+		if ctxTimeout.Err() != nil {
+			killProcGroup(cmd)
+		}
+	}()
 	scanner := bufio.NewScanner(stdout)
 	lastEmit := time.Now()
 	progress := 0.0
@@ -309,59 +381,107 @@ func (m *Manager) publish(id, mediaID int64, profile, status string, progress fl
 	}
 }
 
-func (m *Manager) Cleanup() {
+// Cleanup evicts least-recently-used MP4 transcode variants by individual out.mp4 mtime
+// rather than parent directory creation time, protectingprotectedFile (e.g. just produced).
+func (m *Manager) Cleanup(protectedPaths ...string) {
 	maxBytes := int64(m.cfgFn().Transcode.CacheMaxMB) * 1024 * 1024
 	if maxBytes <= 0 {
 		maxBytes = 4 * 1024 * 1024 * 1024
+	}
+	protected := map[string]bool{}
+	for _, p := range protectedPaths {
+		if p != "" {
+			protected[filepath.Clean(p)] = true
+		}
 	}
 	entries, err := os.ReadDir(m.cacheDir)
 	if err != nil {
 		return
 	}
-	type dirInfo struct {
-		path string
-		size int64
-		mod  time.Time
+	type variantInfo struct {
+		file      string
+		profDir   string
+		mediaDir  string
+		size      int64
+		mod       time.Time
+		protected bool
 	}
-	var dirs []dirInfo
+	var variants []variantInfo
 	var total int64
-	for _, d := range entries {
-		if !d.IsDir() || d.Name() == "hls" {
+	for _, mediaEntry := range entries {
+		if !mediaEntry.IsDir() || mediaEntry.Name() == "hls" || mediaEntry.Name() == "thumbs" {
 			continue
 		}
-		p := filepath.Join(m.cacheDir, d.Name())
-		info, err := d.Info()
+		mediaDir := filepath.Join(m.cacheDir, mediaEntry.Name())
+		profEntries, err := os.ReadDir(mediaDir)
 		if err != nil {
 			continue
 		}
-		sz := dirSize(p)
-		total += sz
-		dirs = append(dirs, dirInfo{p, sz, info.ModTime()})
+		for _, pe := range profEntries {
+			entryPath := filepath.Join(mediaDir, pe.Name())
+			if !pe.IsDir() {
+				if st, err := pe.Info(); err == nil && st.Mode().IsRegular() {
+					sz := st.Size()
+					total += sz
+					variants = append(variants, variantInfo{
+						file:      entryPath,
+						profDir:   entryPath, // remove the flat file directly
+						mediaDir:  mediaDir,
+						size:      sz,
+						mod:       st.ModTime(),
+						protected: protected[filepath.Clean(entryPath)],
+					})
+				}
+				continue
+			}
+			profDir := entryPath
+			outFile := filepath.Join(profDir, "out.mp4")
+			st, err := os.Stat(outFile)
+			if err != nil || !st.Mode().IsRegular() {
+				continue
+			}
+			sz := st.Size()
+			total += sz
+			variants = append(variants, variantInfo{
+				file:      outFile,
+				profDir:   profDir,
+				mediaDir:  mediaDir,
+				size:      sz,
+				mod:       st.ModTime(),
+				protected: protected[filepath.Clean(outFile)],
+			})
+		}
 	}
 	if total <= maxBytes {
 		return
 	}
-	sort.Slice(dirs, func(i, j int) bool { return dirs[i].mod.Before(dirs[j].mod) })
-	for _, d := range dirs {
+	sort.Slice(variants, func(i, j int) bool { return variants[i].mod.Before(variants[j].mod) })
+	for _, v := range variants {
 		if total <= maxBytes {
 			break
 		}
-		_ = os.RemoveAll(d.path) // #nosec G304 -- immediate child of configured cache root
-		total -= d.size
+		if v.protected {
+			continue
+		}
+		if err := os.RemoveAll(v.profDir); err == nil { // #nosec G304 -- child of configured cacheDir
+			total -= v.size
+			// Prune empty mediaDir if all its profiles were evicted.
+			if rem, rerr := os.ReadDir(v.mediaDir); rerr == nil && len(rem) == 0 {
+				_ = os.Remove(v.mediaDir)
+			}
+		}
 	}
 }
 
-func dirSize(root string) int64 {
-	var total int64
-	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
-		if err == nil && !d.IsDir() {
-			if info, err := d.Info(); err == nil {
-				total += info.Size()
-			}
-		}
-		return nil
-	})
-	return total
+// PurgeMediaCache removes cached MP4 variants, HLS sessions, and thumbnails for a deleted or modified media item.
+func (m *Manager) PurgeMediaCache(mediaID int64) {
+	for prof := range Profiles {
+		m.hls.Stop(mediaID, prof)
+	}
+	_ = os.RemoveAll(filepath.Join(m.cacheDir, strconv.FormatInt(mediaID, 10)))
+	if m.thumbs != nil {
+		m.thumbs.PurgeMedia(mediaID)
+	}
 }
 
 func regularFileExists(p string) bool {

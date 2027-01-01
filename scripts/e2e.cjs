@@ -289,6 +289,39 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
       assert(fs.existsSync(path.join(target, '4星-精选-网页标题A.webm')), 'organised target file not created');
       await page.waitForFunction(() => ![...document.querySelectorAll('.file-row .file-title')].some(n => n.textContent.includes('原片A')), null, { timeout: 6000 });
 
+      // Stash-inspired Poster Grid/Wall View, Zoom 0..3, Theater Mode, Thumbnails & Tag Suggestions!
+      await page.click('#view-grid-btn');
+      await page.waitForSelector('#file-list.grid-view .media-card');
+      await page.click('#zoom-in-btn');
+      assert(await page.evaluate(() => document.getElementById('file-list').dataset.zoom === '2'), 'grid zoom-in should increment data-zoom to 2');
+      const thumbCheck = await page.evaluate(async () => {
+        const id = RM.state.items[0].id;
+        const r = await fetch(`/api/media/${id}/thumb`);
+        const b = await r.blob();
+        return { status: r.status, type: r.headers.get('content-type') || '', size: b.size };
+      });
+      assert(thumbCheck.status === 200 && thumbCheck.type.includes('image/jpeg') && thumbCheck.size > 100, 'on-demand thumbnail endpoint must return JPEG: ' + JSON.stringify(thumbCheck));
+      await page.click('#theater-btn');
+      assert(await page.evaluate(() => document.getElementById('workspace').classList.contains('theater-mode')), 'theater button should toggle theater-mode');
+      await page.click('#theater-btn');
+      await page.click('#view-list-btn');
+      await page.waitForSelector('#file-list:not(.grid-view) .file-row[data-id]');
+
+      // Keyboard shortcut help modal (?) & Escape dismiss; Escape clears search input.
+      await page.keyboard.press('?');
+      await page.waitForSelector('.shortcut-table');
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(() => !document.querySelector('.shortcut-table'));
+      await page.fill('#search-input', '原片A');
+      await page.waitForTimeout(300);
+      await page.locator('#search-input').press('Escape');
+      assert((await page.inputValue('#search-input')) === '', 'Escape in search-input must clear query');
+      await page.waitForTimeout(300);
+
+      // Organize center safety guard: unchecking all preview rows must block run instead of organizing everything.
+      const tagsRes = await page.evaluate(async () => (await fetch('/api/tags?source=main')).json());
+      assert(tagsRes && Array.isArray(tagsRes.items), '/api/tags must return items array');
+
       // Organise center preview must use server-saved tag/name.
       await page.evaluate(async () => {
         const b = await (await fetch('/api/browse?source=main')).json();
@@ -304,6 +337,11 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
       await page.waitForSelector('.plan-check');
       const planCells = await page.evaluate(() => [...document.querySelectorAll('#o-plan-box tbody tr')].map(tr => tr.children[2].textContent));
       assert(planCells.some(dst => dst.includes('4星-中心分类-中心名字.webm')), 'organise center preview must use saved tag/name: ' + JSON.stringify(planCells));
+      // Uncheck all items -> clicking Run must NOT open confirm modal or move files.
+      await page.uncheck('#o-all-plan');
+      await page.click('#o-run');
+      await page.waitForTimeout(300);
+      assert(await page.evaluate(() => !document.querySelector('.modal')), 'unchecking all preview items must refuse to organize');
       await page.goto(base + '/files');
       await page.waitForSelector('.file-row[data-id]');
 
@@ -426,7 +464,7 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
         subdirVisible: !!document.getElementById('m-subdir').offsetParent,
         chips: document.querySelectorAll('.m-chip').length,
       }));
-      assert(homeClean.playerHidden && homeClean.toolsHidden && !homeClean.rootPathVisible && !homeClean.subdirVisible && homeClean.chips === 4, 'PWA home screen must only show list essentials: ' + JSON.stringify(homeClean));
+      assert(homeClean.playerHidden && homeClean.toolsHidden && !homeClean.rootPathVisible && !homeClean.subdirVisible && homeClean.chips === 6, 'PWA home screen must only show list essentials: ' + JSON.stringify(homeClean));
       // Filter chip works
       await page.click('.m-chip[data-filter="watched"]');
       await page.waitForTimeout(400);

@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
@@ -37,6 +38,8 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.AlertDialog
@@ -112,6 +115,7 @@ fun PlayerScreen(
     onRate: (MediaItem, Int, (() -> Unit)?) -> Unit,
     onToggleWatched: (MediaItem) -> Unit,
     onDelete: (MediaItem) -> Unit,
+    onOrganize: (MediaItem, String) -> Unit,
     onUpdateOrgMeta: (MediaItem, String, String) -> Unit,
     onReportProgress: (Long, Double, Double, Boolean, Boolean) -> Unit,
     onReportDuration: (Long, Double, Int, Int) -> Unit,
@@ -148,6 +152,9 @@ fun PlayerScreen(
     var isSeeking by remember { mutableStateOf(false) }
     var seekSliderFraction by remember { mutableFloatStateOf(0f) }
     var dragPreviewPosMs by remember { mutableLongStateOf(-1L) }
+    var hudVisible by remember { mutableStateOf(true) }
+    var deleteConfirmTarget by remember { mutableStateOf<MediaItem?>(null) }
+    var organizeTarget by remember { mutableStateOf<MediaItem?>(null) }
     var dragDeltaSec by remember { mutableLongStateOf(0L) }
     var quickSeekHint by remember { mutableStateOf<String?>(null) }
     var rateBurstStars by remember { mutableStateOf<Int?>(null) }
@@ -565,7 +572,7 @@ fun PlayerScreen(
                                     ) {
                                         Text("重试播放")
                                     }
-                                    if (state.streamQuality == "orig") {
+                                    if (state.capabilities.transcode && state.streamQuality == "orig") {
                                         TextButton(
                                             onClick = {
                                                 playbackError = null
@@ -671,72 +678,75 @@ fun PlayerScreen(
                         }
                     }
                 }
-                Box {
-                    TextButton(onClick = { qualityMenuExpanded = true }) {
-                        Text(
-                            text = if (state.streamQuality == "orig") "原画" else state.streamQuality,
-                            color = if (state.transcodeEnabled) ReelAccent else Color.White,
-                            fontWeight = if (state.transcodeEnabled) FontWeight.Bold else FontWeight.Normal,
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = qualityMenuExpanded,
-                        onDismissRequest = { qualityMenuExpanded = false },
-                    ) {
-                        DropdownMenuItem(
-                            text = {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    Text("实时转码")
-                                    Switch(
-                                        checked = state.transcodeEnabled,
-                                        onCheckedChange = {
-                                            qualityMenuExpanded = false
-                                            onToggleTranscode(it)
-                                        },
-                                    )
-                                }
-                            },
-                            onClick = {
-                                qualityMenuExpanded = false
-                                onToggleTranscode(!state.transcodeEnabled)
-                            },
-                        )
-                        HorizontalDivider()
-                        listOf(
-                            "orig" to "原画（直连）",
-                            "1080p" to "1080p（实时转码）",
-                            "720p" to "720p（实时转码）",
-                        ).forEach { (key, label) ->
-                            val selected = state.streamQuality == key
+                if (state.capabilities.transcode) {
+                    Box {
+                        TextButton(onClick = { qualityMenuExpanded = true }) {
+                            Text(
+                                text = if (state.streamQuality == "orig") "原画" else state.streamQuality,
+                                color = if (state.transcodeEnabled) ReelAccent else Color.White,
+                                fontWeight = if (state.transcodeEnabled) FontWeight.Bold else FontWeight.Normal,
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = qualityMenuExpanded,
+                            onDismissRequest = { qualityMenuExpanded = false },
+                        ) {
                             DropdownMenuItem(
                                 text = {
-                                    Text(
-                                        text = label,
-                                        color = if (selected) ReelAccent else Color.Unspecified,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Text("实时转码")
+                                        Switch(
+                                            checked = state.transcodeEnabled,
+                                            onCheckedChange = {
+                                                qualityMenuExpanded = false
+                                                onToggleTranscode(it)
+                                            },
+                                        )
+                                    }
                                 },
-                                trailingIcon =
-                                    if (selected) {
-                                        {
-                                            Icon(
-                                                imageVector = Icons.Filled.Check,
-                                                contentDescription = null,
-                                                tint = ReelAccent,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                        }
-                                    } else {
-                                        null
-                                    },
                                 onClick = {
                                     qualityMenuExpanded = false
-                                    onSetQuality(key)
+                                    onToggleTranscode(!state.transcodeEnabled)
                                 },
                             )
+                            HorizontalDivider()
+                            listOf(
+                                "orig" to "原画（直连）",
+                                "1080p" to "1080p（实时转码）",
+                                "720p" to "720p（实时转码）",
+                                "540p" to "540p（省流转码）",
+                            ).forEach { (key, label) ->
+                                val selected = state.streamQuality == key
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = label,
+                                            color = if (selected) ReelAccent else Color.Unspecified,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        )
+                                    },
+                                    trailingIcon =
+                                        if (selected) {
+                                            {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Check,
+                                                    contentDescription = null,
+                                                    tint = ReelAccent,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                    onClick = {
+                                        qualityMenuExpanded = false
+                                        onSetQuality(key)
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -752,57 +762,79 @@ fun PlayerScreen(
                         tint = if (state.loopEnabled) ReelAccent else Color.White.copy(alpha = 0.7f),
                     )
                 }
+                IconButton(onClick = { hudVisible = !hudVisible }) {
+                    Icon(
+                        imageVector = if (hudVisible) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
+                        contentDescription = if (hudVisible) "隐藏界面" else "显示界面",
+                        tint = Color.White.copy(alpha = 0.85f),
+                    )
+                }
             }
         }
 
         // Left-side vertical quick actions: Watched / Edit Meta
-        Column(
-            modifier =
-                Modifier
-                    .align(Alignment.CenterStart)
-                    .padding(start = 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            SideActionButton(
-                icon = if (currentItem.watched) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircle,
-                label = if (currentItem.watched) "已看" else "未看",
-                tint = if (currentItem.watched) ReelWatched else Color.White,
-                onClick = { onToggleWatched(currentItem) },
-            )
-            SideActionButton(
-                icon = Icons.Filled.Edit,
-                label = "标签",
-                onClick = { editMetaTarget = currentItem },
-            )
-        }
+        if (hudVisible) {
+            Column(
+                modifier =
+                    Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(start = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                SideActionButton(
+                    icon = if (currentItem.watched) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircle,
+                    label = if (currentItem.watched) "已看" else "未看",
+                    tint = if (currentItem.watched) ReelWatched else Color.White,
+                    onClick = { onToggleWatched(currentItem) },
+                )
+                SideActionButton(
+                    icon = Icons.Filled.Edit,
+                    label = "分类",
+                    onClick = { editMetaTarget = currentItem },
+                )
+            }
 
-        // Right-side vertical quick actions: Auto-advance / Delete
-        Column(
-            modifier =
-                Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            SideActionButton(
-                icon = Icons.Filled.FastForward,
-                label = if (state.autoAdvanceOnRate) "自动切" else "停留",
-                tint = if (state.autoAdvanceOnRate) ReelStar else Color.White.copy(alpha = 0.8f),
-                onClick = onToggleAutoAdvance,
-            )
-            SideActionButton(
-                icon = Icons.Filled.Delete,
-                label = "删除",
-                tint = ReelDanger,
-                enabled = state.deletingMediaId != currentItem.id,
-                onClick = {
-                    activeMediaId = -1L
-                    exoPlayer.stop()
-                    onDelete(currentItem)
-                },
-            )
+            // Right-side vertical quick actions: Auto-advance / Organize / Delete
+            Column(
+                modifier =
+                    Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                SideActionButton(
+                    icon = Icons.Filled.FastForward,
+                    label = if (state.autoAdvanceOnRate) "自动切" else "停留",
+                    tint = if (state.autoAdvanceOnRate) ReelStar else Color.White.copy(alpha = 0.8f),
+                    onClick = onToggleAutoAdvance,
+                )
+                if (state.targets.isNotEmpty()) {
+                    SideActionButton(
+                        icon = Icons.AutoMirrored.Filled.DriveFileMove,
+                        label = "整理",
+                        tint = ReelAccent,
+                        enabled = !state.batchBusy,
+                        onClick = { organizeTarget = currentItem },
+                    )
+                }
+                SideActionButton(
+                    icon = Icons.Filled.Delete,
+                    label = "删除",
+                    tint = ReelDanger,
+                    enabled = state.deletingMediaId != currentItem.id,
+                    onClick = {
+                        if (state.capabilities.confirmDelete) {
+                            deleteConfirmTarget = currentItem
+                        } else {
+                            activeMediaId = -1L
+                            exoPlayer.stop()
+                            onDelete(currentItem)
+                        }
+                    },
+                )
+            }
         }
 
         // Transient Toast badge
@@ -827,118 +859,192 @@ fun PlayerScreen(
         }
 
         // Bottom overlay: Seekbar + prominent 1-5 star Quick Rating Bar
-        Column(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.BottomCenter)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.88f)),
-                        ),
-                    ).safeDrawingPadding()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            // Seek bar & timestamps
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+        if (hudVisible) {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.BottomCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.88f)),
+                            ),
+                        ).safeDrawingPadding()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text(
-                    text = formatDurationSec(currentPositionMs / 1000.0),
-                    color = Color.White.copy(alpha = 0.85f),
-                    style = MaterialTheme.typography.labelSmall,
-                )
-                Slider(
-                    value = seekSliderFraction,
-                    onValueChange = { fraction ->
-                        isSeeking = true
-                        seekSliderFraction = fraction
-                    },
-                    onValueChangeFinished = {
-                        if (durationMs > 0L) {
-                            exoPlayer.seekTo((seekSliderFraction * durationMs).toLong())
-                        }
-                        isSeeking = false
-                    },
-                    colors =
-                        SliderDefaults.colors(
-                            thumbColor = Color.White,
-                            activeTrackColor = ReelAccent,
-                            inactiveTrackColor = Color.White.copy(alpha = 0.3f),
-                        ),
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = formatDurationSec(durationMs / 1000.0),
-                    color = Color.White.copy(alpha = 0.85f),
-                    style = MaterialTheme.typography.labelSmall,
-                )
-            }
-
-            // Quick 1-5 Star Rating Bar
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = Color.White.copy(alpha = 0.12f),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
+                val displayPosMs =
+                    if (isSeeking && durationMs > 0L) {
+                        (seekSliderFraction * durationMs).toLong()
+                    } else {
+                        currentPositionMs
+                    }
+                // Seek bar & timestamps
                 Row(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    for (star in 1..5) {
-                        val filled = star <= currentItem.rating
-                        Box(
-                            modifier =
-                                Modifier
-                                    .clip(CircleShape)
-                                    .clickable {
-                                        val nextStars = if (currentItem.rating == star) 0 else star
-                                        rateBurstStars = nextStars
-                                        val shouldAdvance =
-                                            state.autoAdvanceOnRate && currentItem.rating != star && curIndex < items.lastIndex
-                                        onRate(currentItem, star) {
-                                            if (shouldAdvance) {
-                                                scope.launch {
-                                                    delay(260L)
-                                                    jumpToPage(curIndex + 1)
+                    Text(
+                        text = formatDurationSec(displayPosMs / 1000.0),
+                        color = Color.White.copy(alpha = 0.85f),
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                    Slider(
+                        value = seekSliderFraction,
+                        onValueChange = { fraction ->
+                            isSeeking = true
+                            seekSliderFraction = fraction
+                        },
+                        onValueChangeFinished = {
+                            if (durationMs > 0L) {
+                                exoPlayer.seekTo((seekSliderFraction * durationMs).toLong())
+                            }
+                            isSeeking = false
+                        },
+                        colors =
+                            SliderDefaults.colors(
+                                thumbColor = Color.White,
+                                activeTrackColor = ReelAccent,
+                                inactiveTrackColor = Color.White.copy(alpha = 0.3f),
+                            ),
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = formatDurationSec(durationMs / 1000.0),
+                        color = Color.White.copy(alpha = 0.85f),
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+
+                // Quick 1-5 Star Rating Bar
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color.White.copy(alpha = 0.12f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                    ) {
+                        for (star in 1..5) {
+                            val filled = star <= currentItem.rating
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            val nextStars = if (currentItem.rating == star) 0 else star
+                                            rateBurstStars = nextStars
+                                            val shouldAdvance =
+                                                state.autoAdvanceOnRate && currentItem.rating != star && curIndex < items.lastIndex
+                                            onRate(currentItem, star) {
+                                                if (shouldAdvance) {
+                                                    scope.launch {
+                                                        delay(260L)
+                                                        jumpToPage(curIndex + 1)
+                                                    }
                                                 }
                                             }
-                                        }
-                                    }.padding(horizontal = 10.dp, vertical = 6.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Icon(
-                                    imageVector = if (filled) Icons.Filled.Star else Icons.Outlined.StarOutline,
-                                    contentDescription = "${star}星",
-                                    tint = if (filled) ReelStar else Color.White.copy(alpha = 0.72f),
-                                    modifier = Modifier.size(32.dp),
-                                )
-                                Text(
-                                    text = "$star",
-                                    color = if (filled) ReelStar else Color.White.copy(alpha = 0.6f),
-                                    style = MaterialTheme.typography.labelSmall,
-                                )
+                                        }.padding(horizontal = 10.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Icon(
+                                        imageVector = if (filled) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                                        contentDescription = "${star}星",
+                                        tint = if (filled) ReelStar else Color.White.copy(alpha = 0.72f),
+                                        modifier = Modifier.size(32.dp),
+                                    )
+                                    Text(
+                                        text = "$star",
+                                        color = if (filled) ReelStar else Color.White.copy(alpha = 0.6f),
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            Text(
-                text = "上下滑切视频 · 左右滑/双击快进快退 · 点星快速打分",
-                color = Color.White.copy(alpha = 0.55f),
-                style = MaterialTheme.typography.labelSmall,
-                modifier = Modifier.align(Alignment.CenterHorizontally),
-            )
+                Text(
+                    text = "上下滑切视频 · 左右滑/双击快进快退 · 点星快速打分",
+                    color = Color.White.copy(alpha = 0.55f),
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                )
+            }
         }
+    }
+
+    // Permanent delete confirmation modal (prevents accidental disk deletion)
+    deleteConfirmTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteConfirmTarget = null },
+            title = { Text("确认彻底删除") },
+            text = { Text("将永久删除源文件「${target.name}」，删除后不可恢复，确定继续吗？") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        deleteConfirmTarget = null
+                        activeMediaId = -1L
+                        exoPlayer.stop()
+                        onDelete(target)
+                    },
+                ) {
+                    Text("彻底删除", color = ReelDanger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteConfirmTarget = null }) {
+                    Text("取消")
+                }
+            },
+        )
+    }
+
+    // Single-item quick organize modal directly from PlayerScreen
+    organizeTarget?.let { target ->
+        val defaultTarget =
+            state.targets.firstOrNull { it.id == state.capabilities.defaultTarget }
+                ?: state.targets.firstOrNull()
+        AlertDialog(
+            onDismissRequest = { organizeTarget = null },
+            title = { Text("整理当前媒体") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("落盘文件名：${target.organizedFileName}", fontWeight = FontWeight.Medium)
+                    Text(
+                        text = "目标目录：${defaultTarget?.name ?: "默认目标"}",
+                        color = ReelMuted,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = defaultTarget != null,
+                    onClick = {
+                        val tid = defaultTarget?.id.orEmpty()
+                        organizeTarget = null
+                        if (tid.isNotBlank()) {
+                            onOrganize(target, tid)
+                        }
+                    },
+                ) {
+                    Text("开始整理")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { organizeTarget = null }) {
+                    Text("取消")
+                }
+            },
+        )
     }
 
     // Quick Tag & Title editor modal

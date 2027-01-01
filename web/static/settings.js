@@ -6,13 +6,14 @@
   const { api, el, clear, toast } = RM;
 
   let cfg = null;
+  let dirty = false;
   const previewTimers = {};
   let hostPaths = {};
   let pathChecks = {};
 
   const CONFLICT_LABELS = [
     ['rename', '重命名 (1)'],
-    ['suffix', '随机后缀'],
+    ['suffix', '碰撞加随机后缀'],
     ['skip', '跳过已存在'],
     ['overwrite', '覆盖已存在（谨慎）'],
   ];
@@ -20,19 +21,41 @@
   const TEMPLATE_VARS = [
     ['+ 星级', '{{ .Stars }}星'],
     ['+ 分类', '{{ .Tag }}'],
-    ['+ 名字', '{{ .Name }}'],
+    ['+ 标题', '{{ .Name }}'],
     ['+ 日期', '{{ .Date }}'],
+    ['+ 序号', '{{ pad 2 .Index }}'],
     ['+ 原名', '{{ .Original }}'],
   ];
 
   const SUBDIR_PRESETS = [
     ['按分类建目录（推荐）', '{{ .Tag }}'],
+    ['按星级/分类', '{{ .Stars }}星/{{ .Tag }}'],
     ['按日期/分类', '{{ .Date }}/{{ .Tag }}'],
     ['平铺根目录', ''],
   ];
 
   function markDirty() {
+    dirty = true;
     $('dirty-status').textContent = '● 有未保存的修改（点击右侧保存生效）';
+  }
+
+  window.addEventListener('beforeunload', (e) => {
+    if (!dirty) return;
+    e.preventDefault();
+    e.returnValue = '';
+  });
+
+  function insertAtCursor(input, token) {
+    const start = input.selectionStart ?? input.value.length;
+    const end = input.selectionEnd ?? input.value.length;
+    const before = input.value.slice(0, start);
+    const after = input.value.slice(end);
+    const sep = before && !before.endsWith('-') && !before.endsWith(' ') && !before.endsWith('/') ? '-' : '';
+    input.value = `${before}${sep}${token}${after}`;
+    const pos = before.length + sep.length + token.length;
+    input.focus();
+    try { input.setSelectionRange(pos, pos); } catch {}
+    input.dispatchEvent(new Event('input', { bubbles: true }));
   }
 
   function inputField(labelText, value, oninput, opts = {}) {
@@ -54,28 +77,52 @@
 
   function checkField(labelText, value, onchange) {
     const cb = el('input', { type: 'checkbox', checked: Boolean(value), onchange: (e) => { onchange(e.target.checked); markDirty(); } });
-    return el('label', { style: 'display:flex;flex-direction:row;align-items:center;gap:.5rem;align-self:end' }, [cb, labelText]);
+    return el('label', { class: 'check-label' }, [cb, labelText]);
   }
 
   function statusBadge(key) {
     const res = pathChecks[key];
-    if (!res) return el('span', { class: 'cfg-badge pending', text: '未检测' });
+    if (!res) return el('span', { class: 'cfg-badge pending', 'data-check-key': key, text: '未检测' });
     let label = '✗ 路径异常';
     if (res.ok) label = res.kind === 'target' ? '✓ 可写' : '✓ 可读';
     return el('span', {
       class: `cfg-badge ${res.ok ? 'ok' : 'fail'}`,
+      'data-check-key': key,
       text: label,
       title: res.message || '',
     });
   }
 
+  function updatePathCheckBadgesInPlace() {
+    for (const badge of document.querySelectorAll('.cfg-badge[data-check-key]')) {
+      const key = badge.dataset.checkKey;
+      const res = pathChecks[key];
+      const card = badge.closest('.cfg-card');
+      if (!res) {
+        badge.className = 'cfg-badge pending';
+        badge.textContent = '未检测';
+        badge.title = '';
+      } else {
+        badge.className = `cfg-badge ${res.ok ? 'ok' : 'fail'}`;
+        badge.textContent = res.ok ? (res.kind === 'target' ? '✓ 可写' : '✓ 可读') : '✗ 路径异常';
+        badge.title = res.message || '';
+      }
+      if (card) {
+        const oldAlert = card.querySelector('.cfg-card-alert');
+        if (oldAlert) oldAlert.remove();
+        if (res && !res.ok && res.message) {
+          card.append(el('div', { class: 'cfg-card-alert fail-text', text: `⚠ ${res.message}` }));
+        }
+      }
+    }
+  }
+
   function hostPathHintFor(containerVal, key) {
     const info = hostPaths[key];
     const val = String(containerVal || '').trim();
-    if (info && val && val.startsWith(info.container)) {
+    if (info && info.container && info.host && val && (val === info.container || val.startsWith(`${info.container}/`))) {
       return `宿主机：${info.host}${val.slice(info.container.length)}`;
     }
-    // Fall back to any known mount prefix in hostPaths so newly added entries also display host mapping.
     for (const entry of Object.values(hostPaths)) {
       if (entry && entry.container && entry.host && (val === entry.container || val.startsWith(`${entry.container}/`))) {
         return `宿主机：${entry.host}${val.slice(entry.container.length)}`;
@@ -142,7 +189,7 @@
   function renderSources() {
     const box = clear($('sources-list'));
     if (!cfg.sources.length) {
-      box.append(el('p', { class: 'muted', text: '还没有源路径，点击右上角「+ 添加源」开始配置。' }));
+      box.append(el('p', { class: 'muted', text: '还没有来源目录，点击右上角「+ 添加来源」开始配置。' }));
       return;
     }
     cfg.sources.forEach((s, i) => {
@@ -169,12 +216,21 @@
         value: s.id || '',
         placeholder: 'id',
         title: '唯一标识（仅字母/数字/-/_）',
-        oninput: (e) => { s.id = e.target.value; markDirty(); },
+        oninput: (e) => {
+          const oldKey = `source:${s.id}`;
+          s.id = e.target.value;
+          const newKey = `source:${s.id}`;
+          if (pathChecks[oldKey]) { pathChecks[newKey] = pathChecks[oldKey]; delete pathChecks[oldKey]; }
+          if (hostPaths[oldKey]) { hostPaths[newKey] = hostPaths[oldKey]; delete hostPaths[oldKey]; }
+          const b = card.querySelector('.cfg-badge[data-check-key]');
+          if (b) b.dataset.checkKey = newKey;
+          markDirty();
+        },
       });
 
       const head = el('div', { class: 'cfg-card-head' }, [
         el('div', { class: 'cfg-card-title' }, [
-          el('label', { class: 'cfg-toggle', title: '启用或停用此源' }, [
+          el('label', { class: 'cfg-toggle', title: '启用或停用此来源目录' }, [
             enabledCb,
             el('span', { class: `cfg-state-dot ${s.enabled ? 'on' : 'off'}`, text: s.enabled ? '启用' : '停用' }),
           ]),
@@ -196,7 +252,7 @@
         value: s.path,
         key,
         placeholder: '/media/source1',
-        title: `选择源目录（${s.name || s.id}）`,
+        title: `选择来源目录（${s.name || s.id}）`,
         browseClass: 'source-root-browse',
         onChange: (v) => { s.path = v; },
       });
@@ -212,7 +268,7 @@
 
       const body = el('div', { class: 'cfg-card-body' }, [
         el('div', { class: 'cfg-field' }, [
-          el('div', { class: 'cfg-field-label', text: '源目录路径（容器内路径）' }),
+          el('div', { class: 'cfg-field-label', text: '来源目录路径（容器内路径）' }),
           pathWrap,
         ]),
         el('div', { class: 'cfg-field cfg-field-compact' }, [
@@ -228,6 +284,19 @@
       }
       box.append(card);
     });
+  }
+
+  function syncDefaultTargetOptions() {
+    const sel = document.querySelector('#organize-playback-fields select[data-role="default-target"]');
+    if (!sel) return;
+    if (cfg.organize.default_target && !cfg.targets.some(t => t.id === cfg.organize.default_target)) {
+      cfg.organize.default_target = cfg.targets.length ? cfg.targets[0].id : '';
+    }
+    clear(sel);
+    sel.append(el('option', { value: '', text: '未选择', selected: !cfg.organize.default_target }));
+    for (const t of cfg.targets) {
+      sel.append(el('option', { value: t.id, text: t.name || t.id, selected: t.id === cfg.organize.default_target }));
+    }
   }
 
   function renderTargets() {
@@ -252,7 +321,7 @@
                 template: t.template,
                 subdir_template: t.subdir_template || '',
                 stars: 4,
-                tag: '走光',
+                tag: '精选',
                 name: '示例标题',
                 ext: 'mp4',
               },
@@ -271,14 +340,25 @@
         class: 'cfg-name-input',
         value: t.name || '',
         placeholder: '目标名称（如 整理库）',
-        oninput: (e) => { t.name = e.target.value; markDirty(); },
+        oninput: (e) => { t.name = e.target.value; markDirty(); syncDefaultTargetOptions(); },
       });
       const idInput = el('input', {
         class: 'cfg-id-input',
         value: t.id || '',
         placeholder: 'id',
         title: '唯一标识（仅字母/数字/-/_）',
-        oninput: (e) => { t.id = e.target.value; markDirty(); },
+        oninput: (e) => {
+          const oldId = t.id;
+          t.id = e.target.value;
+          if (cfg.organize.default_target === oldId) cfg.organize.default_target = t.id;
+          const oldKey = `target:${oldId}`, newKey = `target:${t.id}`;
+          if (pathChecks[oldKey]) { pathChecks[newKey] = pathChecks[oldKey]; delete pathChecks[oldKey]; }
+          if (hostPaths[oldKey]) { hostPaths[newKey] = hostPaths[oldKey]; delete hostPaths[oldKey]; }
+          const b = card.querySelector('.cfg-badge[data-check-key]');
+          if (b) b.dataset.checkKey = newKey;
+          markDirty();
+          syncDefaultTargetOptions();
+        },
       });
       const modeSelect = el('select', {
         class: 'cfg-mode-select',
@@ -292,17 +372,23 @@
       }, CONFLICT_LABELS.map(([v, label]) => el('option', { value: v, text: label, selected: t.on_conflict === v })));
 
       const head = el('div', { class: 'cfg-card-head' }, [
-        el('div', { class: 'cfg-card-title' }, [
-          nameInput,
-          statusBadge(key),
-        ]),
+        el('div', { class: 'cfg-card-title' }, [nameInput, statusBadge(key)]),
         el('div', { class: 'cfg-card-meta' }, [
           el('label', { class: 'cfg-inline-field' }, [el('span', { class: 'muted', text: 'ID' }), idInput]),
           el('button', {
             type: 'button',
             class: 'danger small',
             text: '移除',
-            onclick: () => { cfg.targets.splice(i, 1); markDirty(); renderTargets(); renderForms(); },
+            onclick: () => {
+              const removedId = cfg.targets[i].id;
+              cfg.targets.splice(i, 1);
+              if (cfg.organize.default_target === removedId) {
+                cfg.organize.default_target = cfg.targets.length ? cfg.targets[0].id : '';
+              }
+              markDirty();
+              renderTargets();
+              syncDefaultTargetOptions();
+            },
           }),
         ]),
       ]);
@@ -327,40 +413,38 @@
           type: 'button',
           class: 'cfg-chip',
           text: label,
-          title: `插入 ${token}`,
-          onclick: () => {
-            const sep = tplInput.value && !tplInput.value.endsWith('-') && !tplInput.value.endsWith(' ') ? '-' : '';
-            tplInput.value = `${tplInput.value}${sep}${token}`;
-            t.template = tplInput.value;
-            markDirty();
-            updatePreview();
-            tplInput.focus();
-          },
+          title: `在光标处插入 ${token}`,
+          onclick: () => insertAtCursor(tplInput, token),
         }),
       ));
 
+      const subChips = el('div', { class: 'cfg-chip-row' });
+      const syncSubChips = () => {
+        for (const btn of subChips.querySelectorAll('.cfg-chip')) {
+          btn.classList.toggle('active', (btn.dataset.preset || '') === (t.subdir_template || ''));
+        }
+      };
       const subInput = el('input', {
         value: t.subdir_template || '',
         placeholder: '如 {{ .Tag }}（按分类建一层子目录）',
         spellcheck: 'false',
-        oninput: (e) => { t.subdir_template = e.target.value; markDirty(); updatePreview(); },
+        oninput: (e) => { t.subdir_template = e.target.value; markDirty(); syncSubChips(); updatePreview(); },
       });
-      const subChips = el('div', { class: 'cfg-chip-row' }, SUBDIR_PRESETS.map(([label, preset]) =>
-        el('button', {
+      for (const [label, preset] of SUBDIR_PRESETS) {
+        subChips.append(el('button', {
           type: 'button',
           class: `cfg-chip${(t.subdir_template || '') === preset ? ' active' : ''}`,
           text: label,
+          'data-preset': preset,
           onclick: () => {
             subInput.value = preset;
             t.subdir_template = preset;
             markDirty();
+            syncSubChips();
             updatePreview();
-            for (const btn of subChips.querySelectorAll('.cfg-chip')) {
-              btn.classList.toggle('active', btn.textContent === label);
-            }
           },
-        }),
-      ));
+        }));
+      }
 
       const previewBox = el('div', { class: 'cfg-preview-box' }, [
         el('span', { class: 'cfg-preview-label', text: '📁 最终落盘示例：' }),
@@ -370,24 +454,16 @@
 
       const body = el('div', { class: 'cfg-card-body' }, [
         el('div', { class: 'cfg-field' }, [
-          el('div', { class: 'cfg-field-label', text: '目标根目录（建议只填整理库根路径，由下方子目录模板自动分文件夹）' }),
+          el('div', { class: 'cfg-field-label', text: '目标根目录（建议只填归档库根路径，由下方子目录模板自动分文件夹）' }),
           pathWrap,
         ]),
         el('div', { class: 'cfg-grid-2' }, [
           el('div', { class: 'cfg-field' }, [el('div', { class: 'cfg-field-label', text: '整理方式' }), modeSelect]),
-          el('div', { class: 'cfg-field' }, [el('div', { class: 'cfg-field-label', text: '同名文件冲突处理' }), conflictSelect]),
+          el('div', { class: 'cfg-field' }, [el('div', { class: 'cfg-field-label', text: '冲突策略' }), conflictSelect]),
         ]),
         el('div', { class: 'cfg-grid-2' }, [
-          el('div', { class: 'cfg-field' }, [
-            el('div', { class: 'cfg-field-label', text: '文件名模板' }),
-            tplInput,
-            tplChips,
-          ]),
-          el('div', { class: 'cfg-field' }, [
-            el('div', { class: 'cfg-field-label', text: '子目录模板（决定文件夹层级）' }),
-            subInput,
-            subChips,
-          ]),
+          el('div', { class: 'cfg-field' }, [el('div', { class: 'cfg-field-label', text: '文件名模板' }), tplInput, tplChips]),
+          el('div', { class: 'cfg-field' }, [el('div', { class: 'cfg-field-label', text: '子目录模板（决定文件夹层级）' }), subInput, subChips]),
         ]),
         previewBox,
       ]);
@@ -404,20 +480,26 @@
 
   function renderForms() {
     const o = clear($('organize-playback-fields'));
-    o.append(selectField('默认目标', cfg.organize.default_target, [['', '未选择'], ...cfg.targets.map(t => [t.id, t.name])], v => { cfg.organize.default_target = v; }));
-    o.append(inputField('最低评分 (1-5)', cfg.organize.min_stars, v => { cfg.organize.min_stars = Number(v); }, { type: 'number', min: 1, max: 5 }));
-    o.append(inputField('已看阈值（% ，0 = 开播即算）', Math.round(cfg.playback.watched_threshold * 100), v => { cfg.playback.watched_threshold = Number(v) / 100; }, { type: 'number', min: 0, max: 100 }));
+    const dtField = selectField('默认整理目标', cfg.organize.default_target, [['', '未选择'], ...cfg.targets.map(t => [t.id, t.name || t.id])], v => { cfg.organize.default_target = v; });
+    dtField.querySelector('select').dataset.role = 'default-target';
+    o.append(dtField);
+    o.append(inputField('最低评分（0-5，0=允许未评分）', cfg.organize.min_stars, v => { cfg.organize.min_stars = Number(v); }, { type: 'number', min: 0, max: 5 }));
+    o.append(inputField('已看阈值（%，0=开播即算）', Math.round(cfg.playback.watched_threshold * 100), v => { cfg.playback.watched_threshold = Number(v) / 100; }, { type: 'number', min: 0, max: 100 }));
     o.append(checkField('一键整理要求已看', cfg.organize.require_watched, v => { cfg.organize.require_watched = v; }));
-    o.append(checkField('复制整理后保留在列表（加「已整理」标签；移动整理始终移出列表）', cfg.organize.keep_organized_in_list, v => { cfg.organize.keep_organized_in_list = v; }));
+    o.append(checkField('复制整理后保留在默认列表（加「已整理」标签）', cfg.organize.keep_organized_in_list, v => { cfg.organize.keep_organized_in_list = v; }));
     o.append(checkField('整理前二次确认', cfg.organize.confirm_organize, v => { cfg.organize.confirm_organize = v; }));
     o.append(checkField('记录续播进度', cfg.playback.save_progress, v => { cfg.playback.save_progress = v; }));
     o.append(checkField('标为未看时清零进度', cfg.playback.reset_progress_on_unwatch, v => { cfg.playback.reset_progress_on_unwatch = v; }));
 
     const su = clear($('scan-ui-fields'));
     su.append(checkField('启动时自动扫描', cfg.scan.on_start, v => { cfg.scan.on_start = v; }));
-    su.append(inputField('定时扫描间隔（0 或 ≥1m，如 1h）', cfg.scan.interval, v => { cfg.scan.interval = v; }));
+    su.append(checkField('扫描时跟随符号链接', cfg.scan.follow_symlinks, v => { cfg.scan.follow_symlinks = v; }));
+    su.append(inputField('定时扫描间隔（0 或 ≥1m，如 1h，保存即热生效）', cfg.scan.interval, v => { cfg.scan.interval = v; }));
     su.append(checkField('删除前二次确认', cfg.ui.confirm_delete, v => { cfg.ui.confirm_delete = v; }));
-    su.append(selectField('主题', cfg.ui.theme, [['auto', '跟随系统'], ['light', '浅色'], ['dark', '深色']], v => { cfg.ui.theme = v; localStorage.setItem('rm.theme', v); }));
+    su.append(selectField('主题偏好（即时预览，保存后生效）', cfg.ui.theme, [['auto', '跟随系统'], ['light', '浅色'], ['dark', '深色']], v => {
+      cfg.ui.theme = v;
+      if (RM.applyTheme) RM.applyTheme(v);
+    }));
 
     const tr = clear($('transcode-fields'));
     tr.append(checkField('启用实时/按需转码', cfg.transcode.enabled, v => { cfg.transcode.enabled = v; }));
@@ -427,10 +509,10 @@
       ['none', '仅 CPU 软编（libx264）'],
     ], v => { cfg.transcode.hwaccel = v; }));
     tr.append(inputField('VAAPI 设备路径', cfg.transcode.vaapi_device || '/dev/dri/renderD128', v => { cfg.transcode.vaapi_device = v; }));
-    tr.append(inputField('HLS 分片时长（秒，2-10）', cfg.transcode.segment_seconds || 4, v => { cfg.transcode.segment_seconds = Number(v); }, { type: 'number' }));
+    tr.append(inputField('HLS 分片时长（秒，2-10）', cfg.transcode.segment_seconds || 4, v => { cfg.transcode.segment_seconds = Number(v); }, { type: 'number', min: 2, max: 10 }));
     tr.append(inputField('ffmpeg 路径', cfg.transcode.ffmpeg, v => { cfg.transcode.ffmpeg = v; }));
-    tr.append(inputField('缓存上限 (MB)', cfg.transcode.cache_max_mb, v => { cfg.transcode.cache_max_mb = Number(v); }, { type: 'number' }));
-    tr.append(inputField('并发转码数', cfg.transcode.concurrency, v => { cfg.transcode.concurrency = Number(v); }, { type: 'number' }));
+    tr.append(inputField('缓存上限 (MB)', cfg.transcode.cache_max_mb, v => { cfg.transcode.cache_max_mb = Number(v); }, { type: 'number', min: 64, max: 1048576 }));
+    tr.append(inputField('并发转码数 (1-8)', cfg.transcode.concurrency, v => { cfg.transcode.concurrency = Number(v); }, { type: 'number', min: 1, max: 8 }));
     loadTranscodeCaps();
 
     $('auth-username').value = cfg.auth.username;
@@ -455,11 +537,8 @@
     try {
       const r = await api('/api/settings/test-paths', { method: 'POST', body: { sources: cfg.sources, targets: cfg.targets } });
       pathChecks = {};
-      for (const x of (r.results || [])) {
-        pathChecks[`${x.kind}:${x.id}`] = x;
-      }
-      renderSources();
-      renderTargets();
+      for (const x of (r.results || [])) pathChecks[`${x.kind}:${x.id}`] = x;
+      updatePathCheckBadgesInPlace();
       if (showSummary) {
         const box = clear($('path-test-result'));
         const okCount = (r.results || []).filter(x => x.ok).length;
@@ -479,14 +558,17 @@
     const data = await api('/api/settings');
     cfg = data.config || data;
     if (!cfg || !Array.isArray(cfg.sources) || !Array.isArray(cfg.targets) || !cfg.organize || !cfg.playback || !cfg.scan || !cfg.ui || !cfg.transcode) {
-      throw new Error('设置数据格式异常，请刷新页面重试（若刚升级过可 Ctrl+F5 强制刷新）');
+      throw new Error('设置数据格式异常，请刷新页面重试');
     }
     hostPaths = data.host_paths || {};
     pathChecks = {};
+    dirty = false;
+    $('settings-errors').hidden = true;
     clear($('path-test-result'));
     renderSources();
     renderTargets();
     renderForms();
+    if (RM.applyTheme) RM.applyTheme(localStorage.getItem('rm.theme') || cfg.ui.theme || 'auto');
     $('dirty-status').textContent = '配置已加载';
     runPathChecks(false);
   }
@@ -494,7 +576,7 @@
   $('add-source-btn').onclick = () => {
     let n = cfg.sources.length + 1;
     while (cfg.sources.some(s => s.id === `src${n}`)) n++;
-    cfg.sources.push({ id: `src${n}`, name: '新源目录', path: `/media/source${n}`, enabled: true, exclude: ['@eaDir', '.*'] });
+    cfg.sources.push({ id: `src${n}`, name: '新来源目录', path: `/media/source${n}`, enabled: true, exclude: ['@eaDir', '.*'] });
     markDirty();
     renderSources();
   };
@@ -513,18 +595,39 @@
     });
     markDirty();
     renderTargets();
-    renderForms();
+    syncDefaultTargetOptions();
   };
 
   $('reload-btn').onclick = () => load().catch(e => toast(e.message, true));
   $('test-paths-btn').onclick = () => runPathChecks(true);
+  if ($('test-target-paths-btn')) $('test-target-paths-btn').onclick = () => runPathChecks(true);
+
+  function highlightErrorCards(errs) {
+    for (const c of document.querySelectorAll('.cfg-card.has-error')) c.classList.remove('has-error');
+    for (const msg of errs) {
+      const sm = msg.match(/sources\[(\d+)\]/);
+      if (sm) {
+        const card = document.querySelector(`#sources-list .cfg-card[data-index="${sm[1]}"]`);
+        if (card) card.classList.add('has-error');
+      }
+      const tm = msg.match(/targets\[(\d+)\]/);
+      if (tm) {
+        const card = document.querySelector(`#targets-list .cfg-card[data-index="${tm[1]}"]`);
+        if (card) card.classList.add('has-error');
+      }
+    }
+  }
 
   $('save-settings-btn').onclick = async () => {
     $('settings-errors').hidden = true;
+    for (const c of document.querySelectorAll('.cfg-card.has-error')) c.classList.remove('has-error');
     try {
       const r = await api('/api/settings', { method: 'PUT', body: cfg });
       if (r.ok) {
-        toast(r.scan_triggered ? '设置已保存并热生效，正在后台自动扫描新增/变更的源' : '设置已保存并热生效');
+        dirty = false;
+        localStorage.setItem('rm.theme', cfg.ui.theme || 'auto');
+        if (RM.applyTheme) RM.applyTheme(cfg.ui.theme || 'auto');
+        toast(r.scan_triggered ? '设置已保存并热生效，正在后台自动扫描新增/变更的来源目录' : '设置已保存并热生效');
         await load();
         $('dirty-status').textContent = '已保存 ✓';
       }
@@ -532,9 +635,12 @@
       const errs = (e.data && (e.data.errors || [e.message])) || [e.message];
       const box = $('settings-errors');
       clear(box);
-      for (const x of errs) box.append(el('div', { text: x }));
+      box.append(el('strong', { text: '保存失败，请修正以下配置问题：' }));
+      for (const x of errs) box.append(el('div', { text: `• ${x}` }));
       box.hidden = false;
-      toast('保存失败，请检查标出的配置项', true);
+      highlightErrorCards(errs);
+      box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      toast('保存失败，请检查标红的配置项', true);
     }
   };
 

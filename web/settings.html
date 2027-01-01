@@ -2,30 +2,50 @@
 <html lang="zh-CN">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>设置 · reelmark</title><link rel="stylesheet" href="./static/app.css"></head>
 <body>
-<header class="topbar"><a class="brand" href="./files">reelmark</a><nav class="nav"><a href="./files">工作区</a><a href="./organize">整理中心</a><a class="active" href="./settings">设置</a><a href="./m">手机版</a></nav><div class="top-actions"><button id="theme-btn" class="ghost small" type="button" title="切换主题">🌙</button><button id="logout-btn" class="ghost small" type="button">退出</button></div></header>
+<header class="topbar">
+  <a class="brand" href="./files">reelmark</a>
+  <nav class="nav"><a href="./files">工作区</a><a href="./organize">整理中心</a><a class="active" href="./settings">设置</a><a href="./m">手机版</a></nav>
+  <div class="top-actions">
+    <span id="global-scan-badge" class="live-pill" hidden></span>
+    <button id="theme-btn" class="ghost small" type="button" title="切换主题">🌙</button>
+    <button id="logout-btn" class="ghost small" type="button">退出</button>
+  </div>
+</header>
 <div id="toast" class="toast" hidden></div>
 <main class="page">
   <div id="settings-errors" class="card fail-text" hidden></div>
   <section class="card">
     <div class="section-title">
-      <div><h2>源路径（视频来源）</h2><p class="muted cfg-section-sub">每个源对应一个待审片的视频目录；可直接点击「📁 浏览」选文件夹，或聚焦路径框展开子目录。</p></div>
-      <div class="cfg-section-actions"><button id="test-paths-btn" class="ghost small" type="button">重新检测路径</button><button id="add-source-btn" class="small" type="button">+ 添加源</button></div>
+      <div><h2>来源目录（Source）</h2><p class="muted cfg-section-sub">每个来源目录对应一个待审阅的媒体根目录；可直接聚焦输入框展开下钻，或点击「📁 浏览 / 新建」。</p></div>
+      <div class="cfg-section-actions"><button id="test-paths-btn" class="ghost small" type="button">重新检测全部路径</button><button id="add-source-btn" class="small" type="button">+ 添加来源</button></div>
     </div>
     <div id="sources-list" class="cfg-list"></div>
     <div id="path-test-result" class="muted"></div>
   </section>
   <section class="card">
     <div class="section-title">
-      <div><h2>整理目标路径（归档去向）</h2><p class="muted cfg-section-sub">目标根目录建议只填库根（如 <code>/media/target1</code>），目录层级由「子目录模板」按分类自动创建。</p></div>
-      <div class="cfg-section-actions"><button id="add-target-btn" class="small" type="button">+ 添加目标</button></div>
+      <div><h2>整理目标（Target）</h2><p class="muted cfg-section-sub">目标根目录建议只填归档库根（如 <code>/media/target1</code>），下级文件夹交由「子目录模板」按分类自动创建。</p></div>
+      <div class="cfg-section-actions"><button id="test-target-paths-btn" class="ghost small" type="button">检测路径</button><button id="add-target-btn" class="small" type="button">+ 添加目标</button></div>
     </div>
     <div id="targets-list" class="cfg-list"></div>
   </section>
-  <section class="card"><h2>整理与播放</h2><div id="organize-playback-fields" class="grid-form"></div></section>
-  <section class="card"><h2>扫描与界面</h2><div id="scan-ui-fields" class="grid-form"></div></section>
+  <section class="card"><h2>整理与播放策略</h2><div id="organize-playback-fields" class="grid-form"></div></section>
+  <section class="card"><h2>扫描与界面偏好</h2><div id="scan-ui-fields" class="grid-form"></div></section>
   <section class="card"><h2>实时转码与硬件加速</h2><p id="transcode-cap-status" class="muted" style="margin:.2rem 0 .8rem"></p><div id="transcode-fields" class="grid-form"></div></section>
-  <section class="card"><h2>账号与安全</h2><div class="grid-form"><label>用户名<input id="auth-username"></label><label>当前密码（改密码用）<input id="old-pass" type="password" autocomplete="current-password"></label><label>新密码（至少 8 位）<input id="new-pass" type="password" autocomplete="new-password"></label></div><div class="toolbar" style="margin-top:.8rem"><button id="change-pass-btn" class="ghost">修改密码</button></div></section>
-  <div class="card" style="position:sticky;bottom:.8rem;display:flex;justify-content:space-between;align-items:center;box-shadow:0 8px 24px #0002"><span id="dirty-status" class="muted">所有修改都会保留配置注释并热生效</span><div><button id="reload-btn" class="ghost" style="margin-right:.5rem">放弃更改</button><button id="save-settings-btn">保存设置</button></div></div>
+  <section class="card">
+    <h2>账号与登录安全</h2>
+    <p class="muted cfg-section-sub" style="margin-bottom:.75rem">修改「用户名」后请点击页面底部「保存设置」；修改密码点击下方「修改密码」立即生效。</p>
+    <div class="grid-form">
+      <label>用户名（随底部设置保存）<input id="auth-username"></label>
+      <label>当前密码（改密码必填）<input id="old-pass" type="password" autocomplete="current-password"></label>
+      <label>新密码（至少 8 位）<input id="new-pass" type="password" autocomplete="new-password"></label>
+    </div>
+    <div class="toolbar" style="margin-top:.8rem"><button id="change-pass-btn" class="ghost" type="button">修改密码</button></div>
+  </section>
+  <div class="card sticky-save-bar">
+    <span id="dirty-status" class="muted">所有修改都会保留配置注释并热生效</span>
+    <div style="display:flex;gap:.5rem"><button id="reload-btn" class="ghost" type="button">放弃更改</button><button id="save-settings-btn" type="button">保存设置</button></div>
+  </div>
 </main>
 <script src="./static/api.js" defer></script><script src="./static/app.js" defer></script><script src="./static/pathpicker.js" defer></script><script src="./static/pathdropdown.js" defer></script><script src="./static/settings.js" defer></script>
 </body>

@@ -20,14 +20,19 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AlertDialog
@@ -42,6 +47,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -60,6 +66,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.reelmark.android.data.model.MediaItem
@@ -79,9 +86,21 @@ private val FILTER_OPTIONS =
     listOf(
         "" to "全部",
         "unwatched" to "未看",
+        "watching" to "在看",
         "watched" to "已看",
         "unrated" to "未评",
         "rated" to "已评",
+        "organized" to "已整理",
+    )
+
+private val SORT_OPTIONS =
+    listOf(
+        Triple("name", "asc", "名称 ↑"),
+        Triple("name", "desc", "名称 ↓"),
+        Triple("mtime", "desc", "最新 ↓"),
+        Triple("rating", "desc", "评分 ↓"),
+        Triple("size", "desc", "大小 ↓"),
+        Triple("duration", "desc", "时长 ↓"),
     )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -93,6 +112,10 @@ fun BrowseScreen(
     onBreadcrumbClick: (Int) -> Unit,
     onNavigateUp: () -> Boolean,
     onFilterChange: (String) -> Unit,
+    onSortChange: (String, String) -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    onSubmitSearch: () -> Unit,
+    onLoadMore: () -> Unit,
     onRefresh: () -> Unit,
     onToggleSelect: (Long) -> Unit,
     onSelectAllVisible: () -> Unit,
@@ -106,6 +129,9 @@ fun BrowseScreen(
     onLogout: () -> Unit,
 ) {
     var sourceMenuOpen by remember { mutableStateOf(false) }
+    var sortMenuOpen by remember { mutableStateOf(false) }
+    var searchExpanded by remember { mutableStateOf(state.searchQuery.isNotBlank()) }
+    var logoutConfirmOpen by remember { mutableStateOf(false) }
     var organizeDialogOpen by remember { mutableStateOf(false) }
     var batchRateDialogOpen by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
@@ -174,10 +200,39 @@ fun BrowseScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = { searchExpanded = !searchExpanded }) {
+                        Icon(Icons.Filled.Search, contentDescription = "搜索")
+                    }
+                    Box {
+                        IconButton(onClick = { sortMenuOpen = true }) {
+                            Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = "排序")
+                        }
+                        DropdownMenu(
+                            expanded = sortMenuOpen,
+                            onDismissRequest = { sortMenuOpen = false },
+                        ) {
+                            SORT_OPTIONS.forEach { (field, ord, label) ->
+                                val selected = state.sortField == field && state.sortOrder == ord
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = label,
+                                            color = if (selected) ReelAccent else Color.Unspecified,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        )
+                                    },
+                                    onClick = {
+                                        sortMenuOpen = false
+                                        onSortChange(field, ord)
+                                    },
+                                )
+                            }
+                        }
+                    }
                     IconButton(onClick = onRefresh) {
                         Icon(Icons.Filled.Refresh, contentDescription = "刷新")
                     }
-                    IconButton(onClick = onLogout) {
+                    IconButton(onClick = { logoutConfirmOpen = true }) {
                         Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "退出登录")
                     }
                 },
@@ -240,6 +295,35 @@ fun BrowseScreen(
                                 }
                             }
                         }
+                    }
+
+                    if (searchExpanded) {
+                        OutlinedTextField(
+                            value = state.searchQuery,
+                            onValueChange = onSearchQueryChange,
+                            placeholder = { Text("搜索文件名、标题或分类…") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { onSubmitSearch() }),
+                            trailingIcon = {
+                                Row {
+                                    if (state.searchQuery.isNotBlank()) {
+                                        IconButton(
+                                            onClick = {
+                                                onSearchQueryChange("")
+                                                onSubmitSearch()
+                                            },
+                                        ) {
+                                            Icon(Icons.Filled.Close, contentDescription = "清空")
+                                        }
+                                    }
+                                    IconButton(onClick = onSubmitSearch) {
+                                        Icon(Icons.Filled.Search, contentDescription = "执行搜索")
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
 
                     Row(
@@ -446,6 +530,23 @@ fun BrowseScreen(
                                 onPlay = { onOpenPlayer(idx) },
                             )
                         }
+                        if (state.items.size < state.totalItems) {
+                            item(key = "load_more") {
+                                OutlinedButton(
+                                    onClick = onLoadMore,
+                                    enabled = !state.loadingMore,
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                                ) {
+                                    if (state.loadingMore) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("加载中…")
+                                    } else {
+                                        Text("加载更多（已显示 ${state.items.size} / ${state.totalItems}）")
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -474,10 +575,34 @@ fun BrowseScreen(
         BatchOrganizeDialog(
             count = state.selectedIds.size,
             targets = state.targets,
+            defaultTargetId = state.capabilities.defaultTarget,
             onDismiss = { organizeDialogOpen = false },
             onConfirm = { targetId ->
                 organizeDialogOpen = false
                 onBatchOrganize(targetId)
+            },
+        )
+    }
+
+    if (logoutConfirmOpen) {
+        AlertDialog(
+            onDismissRequest = { logoutConfirmOpen = false },
+            title = { Text("确认退出登录") },
+            text = { Text("退出后需要重新输入密码连接服务器，确定退出吗？") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        logoutConfirmOpen = false
+                        onLogout()
+                    },
+                ) {
+                    Text("退出登录", color = ReelDanger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { logoutConfirmOpen = false }) {
+                    Text("取消")
+                }
             },
         )
     }
@@ -543,10 +668,16 @@ private fun BatchRateDialog(
 private fun BatchOrganizeDialog(
     count: Int,
     targets: List<TargetInfo>,
+    defaultTargetId: String = "",
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
 ) {
-    var chosenTargetId by remember(targets) { mutableStateOf(targets.firstOrNull()?.id.orEmpty()) }
+    var chosenTargetId by remember(targets, defaultTargetId) {
+        mutableStateOf(
+            targets.firstOrNull { it.id == defaultTargetId }?.id
+                ?: targets.firstOrNull()?.id.orEmpty(),
+        )
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,

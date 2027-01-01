@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/1368129224/reelmark/internal/config"
@@ -41,14 +42,15 @@ type Params struct {
 }
 
 type PlanItem struct {
-	MediaID     int64  `json:"media_id"`
-	Src         string `json:"src"`
-	Dst         string `json:"dst"`
-	Name        string `json:"name"`
-	Conflict    string `json:"conflict"`
-	ResolvedDst string `json:"resolved_dst"`
-	Size        int64  `json:"size"`
-	AbsDst      string `json:"-"`
+	MediaID       int64  `json:"media_id"`
+	Src           string `json:"src"`
+	Dst           string `json:"dst"`
+	Name          string `json:"name"`
+	Conflict      string `json:"conflict"`
+	ResolvedDst   string `json:"resolved_dst"`
+	Size          int64  `json:"size"`
+	AbsDst        string `json:"-"`
+	BaseCandidate string `json:"-"`
 }
 
 type SkippedItem struct {
@@ -75,19 +77,19 @@ type Engine struct {
 	jobs       chan int64
 	jobMu      sync.Mutex
 	jobMap     map[int64]queuedJob
-}
-
-type jobRequest struct {
-	BatchID    int64
-	TargetID   string
-	Mode       string
-	TargetRoot string
-	Params     Params
-	Items      []PlanItem
+	undoMu     sync.Mutex
+	wg         sync.WaitGroup
 }
 
 func New(db *store.Store, configPath string, cfgFn func() *config.Config, emit func(string, any)) *Engine {
-	return &Engine{db: db, configPath: configPath, cfgFn: cfgFn, emit: emit, jobs: make(chan int64, 64), jobMap: map[int64]queuedJob{}}
+	return &Engine{
+		db: db, configPath: configPath, cfgFn: cfgFn, emit: emit,
+		jobs: make(chan int64, 128), jobMap: map[int64]queuedJob{},
+	}
+}
+
+func (e *Engine) Wait() {
+	e.wg.Wait()
 }
 
 func (e *Engine) targetRoot(t config.Target) string {
@@ -98,7 +100,7 @@ func (e *Engine) sourceRoot(sourceID string) (string, error) {
 	cfg := e.cfgFn()
 	src, ok := cfg.Source(sourceID)
 	if !ok || !src.Enabled {
-		return "", fmt.Errorf("源 %q 不存在或未启用", sourceID)
+		return "", fmt.Errorf("来源目录 %q 不存在或未启用", sourceID)
 	}
 	return config.ResolvePath(e.configPath, src.Path), nil
 }
@@ -113,7 +115,7 @@ func (e *Engine) normalizeParams(p Params) (Params, config.Target, string, error
 	}
 	t, ok := cfg.Target(p.TargetID)
 	if !ok {
-		return p, t, "", errors.New("整理目标不存在，请在设置中添加目标目录")
+		return p, t, "", errors.New("整理目标不存在，请在设置中添加整理目标")
 	}
 	if p.Mode == "" {
 		p.Mode = t.Mode
@@ -138,14 +140,14 @@ func (e *Engine) normalizeParams(p Params) (Params, config.Target, string, error
 	if p.MinStars == nil {
 		p.MinStars = intPtr(cfg.Organize.MinStars)
 	}
-	if *p.MinStars < 1 || *p.MinStars > 5 {
-		return p, t, "", errors.New("min_stars 必须在 1-5")
+	if *p.MinStars < 0 || *p.MinStars > 5 {
+		return p, t, "", errors.New("min_stars 必须在 0-5")
 	}
 	if p.OnlyWatched == nil {
 		p.OnlyWatched = boolPtr(cfg.Organize.RequireWatched)
 	}
 	if _, err := naming.SanitizeSubdir(p.Subdir); err != nil {
-		return p, t, "", fmt.Errorf("子目录不合法: %w", err)
+		return p, t, "", fmt.Errorf("附加子目录不合法: %w", err)
 	}
 	return p, t, e.targetRoot(t), nil
 }
@@ -211,33 +213,40 @@ func (e *Engine) Preview(p Params) (Plan, error) {
 
 func (e *Engine) planItem(m store.Media, p Params, root string, index int, now time.Time, reserved map[string]bool) (PlanItem, string, error) {
 	stars := m.Rating
-	if p.Stars >= 1 && p.Stars <= 5 && (len(p.IDs) <= 1 || p.Stars > 0) {
-		// Explicit single-item star override from the workspace form.
-		if len(p.IDs) == 1 {
-			stars = p.Stars
-		}
+	if stars == 0 && m.OrgStars >= 1 && m.OrgStars <= 5 {
+		stars = m.OrgStars
 	}
-	if stars < 1 || stars > 5 {
-		stars = 4
+	if len(p.IDs) == 1 && p.Stars >= 1 && p.Stars <= 5 {
+		stars = p.Stars
+	}
+	if stars < 0 || stars > 5 {
+		stars = 0
 	}
 	data := naming.TemplateData(stars, m.RelPath, m.Duration, m.Width, m.Height, index, m.SourceID, now)
-	// Prefer per-file category/tag and title saved on the server (workspace & PWA inputs).
 	if strings.TrimSpace(m.OrgTag) != "" {
 		data["Tag"] = naming.Sanitize(m.OrgTag)
 		data["RawTag"] = m.OrgTag
 	}
-	if strings.TrimSpace(m.Title) != "" && m.Title != "未命名" {
+	if m.CustomTitle {
+		if strings.TrimSpace(m.Title) != "" {
+			data["Name"] = naming.Sanitize(m.Title)
+			data["RawName"] = m.Title
+		}
+	} else if strings.TrimSpace(m.Title) != "" && m.Title != "未命名" {
 		data["Name"] = naming.Sanitize(m.Title)
 		data["RawName"] = m.Title
 	}
-	// Explicit single-item override from the workspace form takes highest precedence.
-	if len(p.IDs) == 1 && p.Tag != "" {
-		data["Tag"] = naming.Sanitize(p.Tag)
+	if len(p.IDs) == 1 {
+		if p.Tag != "" {
+			data["Tag"] = naming.Sanitize(p.Tag)
+			data["RawTag"] = p.Tag
+		}
+		if p.Name != "" {
+			data["Name"] = naming.Sanitize(p.Name)
+			data["RawName"] = p.Name
+		}
 	}
-	if len(p.IDs) == 1 && p.Name != "" {
-		data["Name"] = naming.Sanitize(p.Name)
-	}
-	if p.Suffix {
+	if p.Suffix || m.RandomSuffix {
 		data["Name"] = fmt.Sprintf("%s-%s", data["Name"], randomToken(6))
 	}
 	dir, name, err := naming.BuildTarget(root, p.Template, p.SubdirTemplate, data, m.Ext)
@@ -265,21 +274,44 @@ func (e *Engine) planItem(m store.Media, p Params, root string, index int, now t
 	if err != nil {
 		return PlanItem{}, "", err
 	}
-	return PlanItem{MediaID: m.ID, Src: m.RelPath, Dst: filepath.ToSlash(rel), Name: filepath.Base(resolved), Conflict: conflict, ResolvedDst: filepath.ToSlash(rel), Size: m.Size, AbsDst: resolved}, "", nil
+	baseRel, rerr := filepath.Rel(root, candidate)
+	if rerr != nil {
+		baseRel = rel
+	}
+	return PlanItem{
+		MediaID:       m.ID,
+		Src:           m.RelPath,
+		Dst:           filepath.ToSlash(baseRel),
+		Name:          filepath.Base(resolved),
+		Conflict:      conflict,
+		ResolvedDst:   filepath.ToSlash(rel),
+		Size:          m.Size,
+		AbsDst:        resolved,
+		BaseCandidate: candidate,
+	}, "", nil
 }
 
 func chooseDestination(candidate, policy string, reserved map[string]bool) (bool, string, string, error) {
+	inBatch := reserved[candidate]
+	_, statErr := os.Lstat(candidate) // #nosec G304 -- candidate built from SafeJoin + Sanitize
+	onDisk := statErr == nil
+
+	if !inBatch && !onDisk {
+		return false, "none", candidate, nil
+	}
+	// Never allow two items in the same batch to overwrite each other and destroy the first item!
+	effectivePolicy := policy
+	if inBatch && policy == "overwrite" {
+		effectivePolicy = "rename"
+	}
 	exists := func(p string) bool {
 		if reserved[p] {
 			return true
 		}
-		_, err := os.Lstat(p) // #nosec G304 -- candidate built from SafeJoin + Sanitize
+		_, err := os.Lstat(p) // #nosec G304
 		return err == nil
 	}
-	if !exists(candidate) {
-		return false, "none", candidate, nil
-	}
-	switch policy {
+	switch effectivePolicy {
 	case "skip":
 		return true, "skip", candidate, nil
 	case "overwrite":
@@ -317,7 +349,9 @@ type queuedJob struct {
 }
 
 func (e *Engine) Start(ctx context.Context) {
+	e.wg.Add(1)
 	go func() {
+		defer e.wg.Done()
 		for {
 			select {
 			case <-ctx.Done():
@@ -353,12 +387,23 @@ func (e *Engine) Enqueue(p Params) (int64, error) {
 		return 0, err
 	}
 	rule, _ := json.Marshal(p)
-	id, err := e.db.CreateBatch(context.Background(), store.OrganizeBatch{TargetID: p.TargetID, Mode: p.Mode, RuleJSON: string(rule), Total: plan.Count})
+	id, err := e.db.CreateBatch(context.Background(), store.OrganizeBatch{
+		TargetID: p.TargetID, Mode: p.Mode, RuleJSON: string(rule), Total: plan.Count,
+	})
 	if err != nil {
 		return 0, err
 	}
-	e.putJob(queuedJob{batchID: id, mode: p.Mode, policy: p.OnConflict, params: p, targetRoot: plan.TargetRoot, items: plan.Items})
-	e.jobs <- id
+	e.putJob(queuedJob{
+		batchID: id, mode: p.Mode, policy: p.OnConflict, params: p,
+		targetRoot: plan.TargetRoot, items: plan.Items,
+	})
+	select {
+	case e.jobs <- id:
+	default:
+		_, _ = e.takeJob(id)
+		_ = e.db.UpdateBatch(context.Background(), id, "failed", 0, plan.Count)
+		return 0, errors.New("整理队列繁忙，请稍后重试")
+	}
 	return id, nil
 }
 
@@ -368,16 +413,24 @@ func (e *Engine) runBatch(ctx context.Context, id int64) {
 		return
 	}
 	okCount, failCount := 0, 0
+	usedInBatch := map[string]bool{}
 	if e.emit != nil {
 		e.emit("organize", map[string]any{"batch_id": id, "status": "running", "total": len(j.items)})
 	}
+	interrupted := false
 	for i, pi := range j.items {
 		if ctx.Err() != nil {
+			interrupted = true
 			break
 		}
 		m, err := e.db.GetMedia(ctx, pi.MediaID)
 		var srcRoot, srcAbs, dst string
 		var size int64
+		if err == nil {
+			if m.Status == "organized" || m.Status == "deleted" {
+				err = errors.New("媒体项已被整理或删除")
+			}
+		}
 		if err == nil {
 			srcRoot, err = e.sourceRoot(m.SourceID)
 		}
@@ -386,15 +439,22 @@ func (e *Engine) runBatch(ctx context.Context, id int64) {
 		}
 		if err == nil {
 			dst = pi.AbsDst
-			// Re-evaluate collisions at execution time in case files appeared after preview.
-			reserved := map[string]bool{}
-			_, conflict, resolved, cerr := chooseDestination(dst, j.policy, reserved)
-			if cerr != nil {
-				err = cerr
-			} else if conflict == "skip" {
-				err = errors.New("目标已存在（skip）")
-			} else {
-				dst = resolved
+			// Use previewed AbsDst directly if still free (preserves exact random suffix & avoids "(1) (1)").
+			_, statErr := os.Lstat(dst)
+			dstOccupied := usedInBatch[dst] || (statErr == nil && (j.policy != "overwrite" || usedInBatch[dst]))
+			if dstOccupied {
+				base := pi.BaseCandidate
+				if base == "" {
+					base = pi.AbsDst
+				}
+				_, conflict, resolved, cerr := chooseDestination(base, j.policy, usedInBatch)
+				if cerr != nil {
+					err = cerr
+				} else if conflict == "skip" {
+					err = errors.New("目标已存在（跳过）")
+				} else {
+					dst = resolved
+				}
 			}
 		}
 		if err == nil {
@@ -402,38 +462,61 @@ func (e *Engine) runBatch(ctx context.Context, id int64) {
 		}
 		if err == nil {
 			size = m.Size
+			// Use background context for the single in-flight file operation so SIGTERM doesn't leave a half-moved file.
+			allowOverwrite := j.policy == "overwrite" && !usedInBatch[dst]
 			if j.mode == "copy" {
-				err = copyFileSafe(srcAbs, dst, j.policy == "overwrite")
+				err = copyFileSafe(srcAbs, dst, allowOverwrite)
 			} else {
-				err = moveFileSafe(srcAbs, dst, j.policy == "overwrite")
+				err = moveFileSafe(srcAbs, dst, allowOverwrite)
 			}
 		}
-		item := store.OrganizeItem{BatchID: id, MediaID: pi.MediaID, SrcPath: srcAbs, DstPath: dst, SrcRoot: srcRoot, TargetRoot: j.targetRoot, Size: size}
+		item := store.OrganizeItem{
+			BatchID: id, MediaID: pi.MediaID, SrcPath: srcAbs, DstPath: dst,
+			SrcRoot: srcRoot, TargetRoot: j.targetRoot, Size: size,
+		}
 		if err != nil {
 			item.Error = err.Error()
 			failCount++
 		} else {
-			okCount++
-			toRel, rerr := filepath.Rel(j.targetRoot, dst)
-			if rerr != nil {
-				toRel = filepath.Base(dst)
+			usedInBatch[dst] = true
+			if ierr := e.db.AddBatchItem(context.Background(), item); ierr != nil {
+				failCount++
+			} else {
+				toRel, rerr := filepath.Rel(j.targetRoot, dst)
+				if rerr != nil {
+					toRel = filepath.Base(dst)
+				}
+				if merr := e.db.MarkOrganized(context.Background(), m.ID, j.mode+":"+filepath.ToSlash(toRel), j.mode == "copy"); merr != nil {
+					failCount++
+				} else {
+					okCount++
+				}
 			}
-			_ = e.db.MarkOrganized(ctx, m.ID, j.mode+":"+filepath.ToSlash(toRel), j.mode == "copy")
 		}
-		if ierr := e.db.AddBatchItem(ctx, item); ierr != nil && err == nil {
-			err = ierr
-			okCount--
-			failCount++
+		if item.Error != "" {
+			_ = e.db.AddBatchItem(context.Background(), item)
 		}
-		_ = e.db.UpdateBatch(ctx, id, "running", okCount, failCount)
+		_ = e.db.UpdateBatch(context.Background(), id, "running", okCount, failCount)
 		if e.emit != nil {
-			e.emit("organize", map[string]any{"batch_id": id, "status": "running", "done": i + 1, "total": len(j.items), "ok": okCount, "fail": failCount, "name": pi.Name})
+			e.emit("organize", map[string]any{
+				"batch_id": id, "status": "running", "done": i + 1, "total": len(j.items),
+				"ok": okCount, "fail": failCount, "name": filepath.Base(dst),
+			})
 		}
 	}
 	status := "done"
+	if interrupted {
+		status = "failed"
+	} else if len(j.items) > 0 && okCount == 0 && failCount > 0 {
+		status = "failed"
+	}
 	_ = e.db.UpdateBatch(context.Background(), id, status, okCount, failCount)
+	e.db.Auditf(context.Background(), "organize_batch", "batch=%d mode=%s target=%s ok=%d fail=%d status=%s",
+		id, j.mode, j.params.TargetID, okCount, failCount, status)
 	if e.emit != nil {
-		e.emit("organize", map[string]any{"batch_id": id, "status": "done", "total": len(j.items), "ok": okCount, "fail": failCount})
+		e.emit("organize", map[string]any{
+			"batch_id": id, "status": status, "total": len(j.items), "ok": okCount, "fail": failCount,
+		})
 	}
 }
 
@@ -465,36 +548,45 @@ func copyFileSafe(src, dst string, overwrite bool) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return err
 	}
-	if overwrite {
-		tmp, err := os.CreateTemp(filepath.Dir(dst), ".rm-copy-*")
-		if err != nil {
-			return err
+	if !overwrite {
+		if _, lerr := os.Lstat(dst); lerr == nil {
+			return fmt.Errorf("目标文件已存在: %s", dst)
 		}
-		tmpName := tmp.Name()
-		defer func() { _ = os.Remove(tmpName) }()
-		if err := copyContents(tmp, in, st.Size()); err != nil {
-			return err
-		}
-		if err := tmp.Close(); err != nil {
-			return err
-		}
-		return os.Rename(tmpName, dst)
 	}
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) // #nosec G304
+	// Always stage via temporary file in destination directory + fsync + atomic rename
+	// so crashes never leave truncated files at dst.
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".rm-stage-*")
 	if err != nil {
 		return err
 	}
-	if err := copyContents(out, in, st.Size()); err != nil {
-		_ = out.Close()
-		_ = os.Remove(dst)
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }()
+	if err := copyContents(tmp, in, st.Size(), st.Mode().Perm()); err != nil {
+		_ = tmp.Close()
 		return err
 	}
-	return out.Close()
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if !overwrite {
+		// Guard against race right before rename.
+		if err := os.Link(tmpName, dst); err == nil {
+			_ = os.Remove(tmpName)
+			return nil
+		} else if _, lerr := os.Lstat(dst); lerr == nil {
+			return fmt.Errorf("目标文件已存在: %s", dst)
+		}
+	}
+	return os.Rename(tmpName, dst)
 }
 
-func copyContents(out *os.File, in io.Reader, size int64) error {
-	if err := out.Chmod(0o600); err != nil {
-		return err
+func copyContents(out *os.File, in io.Reader, size int64, perm os.FileMode) error {
+	if perm == 0 {
+		perm = 0o600
+	}
+	// Best-effort chmod: SMB/FAT/FUSE mounts may return EPERM/ENOTSUP on chmod.
+	if err := out.Chmod(perm); err != nil && !errors.Is(err, syscall.EPERM) && !errors.Is(err, syscall.EOPNOTSUPP) {
+		_ = err
 	}
 	n, err := io.Copy(out, in)
 	if err != nil {
@@ -503,58 +595,51 @@ func copyContents(out *os.File, in io.Reader, size int64) error {
 	if n != size {
 		return fmt.Errorf("复制不完整: 期望 %d 字节，实际 %d", size, n)
 	}
-	return out.Sync()
+	if err := out.Sync(); err != nil && !errors.Is(err, syscall.EINVAL) && !errors.Is(err, syscall.EOPNOTSUPP) {
+		return err
+	}
+	return nil
 }
 
 func moveFileSafe(src, dst string, overwrite bool) error {
+	inSt, err := os.Lstat(src) // #nosec G304 -- SafeJoin verified by caller
+	if err != nil {
+		return err
+	}
+	if !inSt.Mode().IsRegular() {
+		return errors.New("只能整理普通文件")
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return err
+	}
+	if filepath.Clean(src) == filepath.Clean(dst) {
+		return nil
+	}
 	if !overwrite {
-		// Atomic hard-link + unlink avoids clobbering a concurrently created target on
-		// the same filesystem.
+		// Same-FS zero-copy fast path: try atomic hardlink + unlink first, then Rename if dst absent.
 		if err := os.Link(src, dst); err == nil {
 			return os.Remove(src)
-		} else if _, lerr := os.Lstat(dst); lerr == nil {
+		}
+		if _, lerr := os.Lstat(dst); lerr == nil {
 			return fmt.Errorf("目标文件已存在: %s", dst)
 		}
-		return copyThenDelete(src, dst)
+		if err := os.Rename(src, dst); err == nil {
+			return nil
+		}
+		return copyThenDelete(src, dst, false)
 	}
-	// Atomic overwrite via temp file on destination filesystem.
-	dir := filepath.Dir(dst)
-	tmp, err := os.CreateTemp(dir, ".rm-move-*")
-	if err != nil {
-		return err
+	// Overwrite=true: try atomic zero-copy os.Rename on same filesystem first!
+	if err := os.Rename(src, dst); err == nil {
+		return nil
 	}
-	tmpName := tmp.Name()
-	_ = tmp.Close()
-	_ = os.Remove(tmpName)
-	in, err := os.Open(src) // #nosec G304
-	if err != nil {
-		return err
-	}
-	defer func() { _ = in.Close() }()
-	out, err := os.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) // #nosec G304
-	if err != nil {
-		return err
-	}
-	st, _ := in.Stat()
-	if err := copyContents(out, in, st.Size()); err != nil {
-		_ = out.Close()
-		_ = os.Remove(tmpName)
-		return err
-	}
-	_ = out.Close()
-	if err := os.Rename(tmpName, dst); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	return os.Remove(src)
+	return copyThenDelete(src, dst, true)
 }
 
-func copyThenDelete(src, dst string) error {
-	if err := copyFileSafe(src, dst, false); err != nil {
+func copyThenDelete(src, dst string, overwrite bool) error {
+	if err := copyFileSafe(src, dst, overwrite); err != nil {
 		return err
 	}
 	if err := os.Remove(src); err != nil {
-		_ = os.Remove(dst)
 		return err
 	}
 	return nil

@@ -33,7 +33,16 @@ func (s *Server) handleOrganizePreview(w http.ResponseWriter, r *http.Request) {
 	} else {
 		q := r.URL.Query()
 		p.TargetID, p.Source, p.Dir = q.Get("target_id"), q.Get("source"), q.Get("dir")
+		p.Mode = q.Get("mode")
 		p.OnConflict = q.Get("on_conflict")
+		p.Template = q.Get("template")
+		p.SubdirTemplate = q.Get("subdir_template")
+		p.Subdir = q.Get("subdir")
+		if v := q.Get("suffix"); v != "" {
+			if b, err := strconv.ParseBool(v); err == nil {
+				p.Suffix = b
+			}
+		}
 		if v := q.Get("min_stars"); v != "" {
 			if n, err := strconv.Atoi(v); err == nil {
 				p.MinStars = &n
@@ -177,6 +186,8 @@ func (s *Server) deleteMediaFile(ctx context.Context, m store.Media) error {
 	if err != nil {
 		if os.IsNotExist(err) {
 			_ = s.db.MarkDeleted(ctx, m.ID, "", "deleted")
+			_ = s.db.DeleteTranscodeByMedia(ctx, m.ID)
+			s.transcoder.PurgeMediaCache(m.ID)
 			return nil
 		}
 		return err
@@ -188,6 +199,8 @@ func (s *Server) deleteMediaFile(ctx context.Context, m store.Media) error {
 		return err
 	}
 	_ = s.db.MarkDeleted(ctx, m.ID, m.OrganizedTo, "deleted")
+	_ = s.db.DeleteTranscodeByMedia(ctx, m.ID)
+	s.transcoder.PurgeMediaCache(m.ID)
 	s.db.Auditf(ctx, "delete_file", "id=%d rel=%q size=%d", m.ID, m.SourceID+":"+m.RelPath, st.Size())
 	s.appendAuditLog("delete_file", map[string]any{"id": m.ID, "source": m.SourceID, "rel_path": m.RelPath, "size": st.Size()})
 	return nil

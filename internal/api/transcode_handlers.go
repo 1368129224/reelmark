@@ -94,8 +94,16 @@ func (s *Server) serveTranscodeVariant(w http.ResponseWriter, r *http.Request, m
 		return
 	}
 	t, err := s.transcoder.Status(m.ID, profile)
-	if err != nil || t.Status != "done" {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "转码版本尚未就绪", "status": "transcoding"})
+	if err != nil {
+		st := "none"
+		if !errors.Is(err, store.ErrNotFound) {
+			st = "error"
+		}
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "转码版本尚未生成", "status": st})
+		return
+	}
+	if t.Status != "done" {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "转码版本尚未就绪", "status": t.Status, "progress": t.Progress})
 		return
 	}
 	f, err := os.Open(t.OutPath) // #nosec G304 -- path generated in cache dir
@@ -109,6 +117,7 @@ func (s *Server) serveTranscodeVariant(w http.ResponseWriter, r *http.Request, m
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
+	s.transcoder.TouchVariant(t.OutPath)
 	w.Header().Set("Content-Type", "video/mp4")
 	w.Header().Set("Accept-Ranges", "bytes")
 	w.Header().Set("ETag", fmt.Sprintf(`"tc-%s-%x-%x"`, profile, st.Size(), st.ModTime().UnixNano()))

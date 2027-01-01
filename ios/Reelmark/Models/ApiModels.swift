@@ -941,6 +941,7 @@ struct ScanResponse: Codable {
 
 struct ApiErrorBody: Codable {
     var error: String?
+    var errors: [String]?
 }
 
 // MARK: - Helpers

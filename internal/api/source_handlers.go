@@ -17,6 +17,18 @@ func (s *Server) handleSources(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, stats)
 }
 
+func (s *Server) handleTags(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	limit := 100
+	_ = intParam(q.Get("limit"), &limit)
+	tags, err := s.db.ListTags(r.Context(), q.Get("source"), limit)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": tags})
+}
+
 func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Source string `json:"source"`

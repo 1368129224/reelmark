@@ -334,6 +334,7 @@ data class ScanResponse(
 
 data class ApiErrorBody(
     val error: String? = null,
+    val errors: List<String>? = null,
 )
 
 private val TELEGRAM_PREFIX_REGEX = Regex("^-?\\d+_\\d+_(?:\\d+_?)?")

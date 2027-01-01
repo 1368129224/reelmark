@@ -18,8 +18,11 @@ struct PlayerScreen: View {
     @State private var quickSeekHint: String? = nil
     @State private var rateBurstStars: Int? = nil
 
-    // Edit meta sheet
+    // Edit meta & safety confirmation sheets
     @State private var editMetaTarget: MediaItem? = nil
+    @State private var deleteConfirmTarget: MediaItem? = nil
+    @State private var organizeConfirmTarget: MediaItem? = nil
+    @State private var hudVisible: Bool = true
 
     // Transient timer tasks
     @State private var quickSeekTask: Task<Void, Never>? = nil
@@ -221,15 +224,28 @@ struct PlayerScreen: View {
             }
 
             if let codecHint = controller.videoCodecHint, controller.playbackError == nil {
-                Text(codecHint)
-                    .font(.caption.weight(.medium))
-                    .foregroundColor(ReelTheme.star)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(Color.black.opacity(0.75))
-                    .cornerRadius(12)
-                    .padding(.horizontal, 32)
+                VStack(spacing: 8) {
+                    Text(codecHint)
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(ReelTheme.star)
+                        .multilineTextAlignment(.center)
+                    if vm.capabilities.transcode && vm.streamQuality == "orig" {
+                        Button("转码播放 (720p)") {
+                            vm.setStreamQuality("720p")
+                        }
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(ReelTheme.accent)
+                        .foregroundColor(.white)
+                        .clipShape(Capsule())
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(Color.black.opacity(0.75))
+                .cornerRadius(12)
+                .padding(.horizontal, 32)
             }
 
             if let errorMsg = controller.playbackError {
@@ -244,7 +260,7 @@ struct PlayerScreen: View {
                         }
                         .font(.subheadline.weight(.semibold))
                         .foregroundColor(ReelTheme.accent)
-                        if vm.streamQuality == "orig" {
+                        if vm.capabilities.transcode && vm.streamQuality == "orig" {
                             Button("转码播放 (720p)") {
                                 vm.setStreamQuality("720p")
                             }
@@ -319,37 +335,39 @@ struct PlayerScreen: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                    Menu {
-                        Button {
-                            vm.setTranscodeEnabled(!vm.transcodeEnabled)
-                        } label: {
-                            Label(
-                                vm.transcodeEnabled ? "实时转码：已开启" : "实时转码：已关闭",
-                                systemImage: vm.transcodeEnabled ? "bolt.fill" : "bolt.slash"
-                            )
-                        }
-
-                        Divider()
-
-                        ForEach([("orig", "原画（直连）"), ("1080p", "1080p（实时转码）"), ("720p", "720p（实时转码）")], id: \.0) { key, label in
+                    if vm.capabilities.transcode {
+                        Menu {
                             Button {
-                                vm.setStreamQuality(key)
+                                vm.setTranscodeEnabled(!vm.transcodeEnabled)
                             } label: {
-                                if vm.streamQuality == key {
-                                    Label(label, systemImage: "checkmark")
-                                } else {
-                                    Text(label)
+                                Label(
+                                    vm.transcodeEnabled ? "实时转码：已开启" : "实时转码：已关闭",
+                                    systemImage: vm.transcodeEnabled ? "bolt.fill" : "bolt.slash"
+                                )
+                            }
+
+                            Divider()
+
+                            ForEach([("orig", "原画（直连）"), ("1080p", "1080p（实时转码）"), ("720p", "720p（实时转码）"), ("540p", "540p（省流转码）")], id: \.0) { key, label in
+                                Button {
+                                    vm.setStreamQuality(key)
+                                } label: {
+                                    if vm.streamQuality == key {
+                                        Label(label, systemImage: "checkmark")
+                                    } else {
+                                        Text(label)
+                                    }
                                 }
                             }
+                        } label: {
+                            Text(vm.streamQuality == "orig" ? "原画" : vm.streamQuality)
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(vm.transcodeEnabled ? ReelTheme.accent : .white)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 6)
+                                .background(Color.white.opacity(0.14))
+                                .clipShape(Capsule())
                         }
-                    } label: {
-                        Text(vm.streamQuality == "orig" ? "原画" : vm.streamQuality)
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(vm.transcodeEnabled ? ReelTheme.accent : .white)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 6)
-                            .background(Color.white.opacity(0.14))
-                            .clipShape(Capsule())
                     }
 
                     Button {
@@ -374,7 +392,18 @@ struct PlayerScreen: View {
                         Image(systemName: "repeat.1")
                             .font(.system(size: 17, weight: .semibold))
                             .foregroundColor(vm.loopEnabled ? ReelTheme.accent : .white.opacity(0.75))
-                            .frame(width: 36, height: 36)
+                            .frame(width: 34, height: 34)
+                    }
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            hudVisible.toggle()
+                        }
+                    } label: {
+                        Image(systemName: hudVisible ? "eye" : "eye.slash")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.85))
+                            .frame(width: 34, height: 34)
                     }
                 }
                 .padding(.horizontal, 10)
@@ -404,50 +433,65 @@ struct PlayerScreen: View {
             }
 
             // Left & Right side quick actions
-            HStack {
-                VStack(spacing: 14) {
-                    SideActionButton(
-                        systemImage: item.watched ? "checkmark.circle.fill" : "checkmark.circle",
-                        label: item.watched ? "已看" : "未看",
-                        tint: item.watched ? ReelTheme.watched : .white
-                    ) {
-                        vm.toggleWatched(item: item)
+            if hudVisible {
+                HStack {
+                    VStack(spacing: 14) {
+                        SideActionButton(
+                            systemImage: item.watched ? "checkmark.circle.fill" : "checkmark.circle",
+                            label: item.watched ? "已看" : "未看",
+                            tint: item.watched ? ReelTheme.watched : .white
+                        ) {
+                            vm.toggleWatched(item: item)
+                        }
+                        SideActionButton(
+                            systemImage: "pencil",
+                            label: "分类",
+                            tint: .white
+                        ) {
+                            editMetaTarget = item
+                        }
                     }
-                    SideActionButton(
-                        systemImage: "pencil",
-                        label: "标签",
-                        tint: .white
-                    ) {
-                        editMetaTarget = item
+                    .padding(.leading, 10)
+
+                    Spacer()
+
+                    VStack(spacing: 14) {
+                        SideActionButton(
+                            systemImage: "forward.end.fill",
+                            label: vm.autoAdvanceOnRate ? "自动切" : "停留",
+                            tint: vm.autoAdvanceOnRate ? ReelTheme.star : .white.opacity(0.82)
+                        ) {
+                            vm.toggleAutoAdvanceOnRate()
+                        }
+                        if !vm.targets.isEmpty {
+                            SideActionButton(
+                                systemImage: "folder.badge.gearshape",
+                                label: "整理",
+                                tint: ReelTheme.accent,
+                                enabled: !vm.batchBusy
+                            ) {
+                                organizeConfirmTarget = item
+                            }
+                        }
+                        SideActionButton(
+                            systemImage: "trash.fill",
+                            label: "删除",
+                            tint: ReelTheme.danger,
+                            enabled: vm.deletingMediaId != item.id
+                        ) {
+                            if vm.capabilities.confirmDelete {
+                                deleteConfirmTarget = item
+                            } else {
+                                controller.stopForDeletion()
+                                vm.deleteMedia(item: item)
+                            }
+                        }
                     }
+                    .padding(.trailing, 10)
                 }
-                .padding(.leading, 10)
 
-                Spacer()
-
-                VStack(spacing: 14) {
-                    SideActionButton(
-                        systemImage: "forward.end.fill",
-                        label: vm.autoAdvanceOnRate ? "自动切" : "停留",
-                        tint: vm.autoAdvanceOnRate ? ReelTheme.star : .white.opacity(0.82)
-                    ) {
-                        vm.toggleAutoAdvanceOnRate()
-                    }
-                    SideActionButton(
-                        systemImage: "trash.fill",
-                        label: "删除",
-                        tint: ReelTheme.danger,
-                        enabled: vm.deletingMediaId != item.id
-                    ) {
-                        controller.stopForDeletion()
-                        vm.deleteMedia(item: item)
-                    }
-                }
-                .padding(.trailing, 10)
-            }
-
-            // Bottom gradient: Seekbar + 1-5 Star Quick Rating Bar
-            VStack {
+                // Bottom gradient: Seekbar + 1-5 Star Quick Rating Bar
+                VStack {
                 Spacer()
                 VStack(spacing: 6) {
                     HStack(spacing: 8) {
@@ -517,6 +561,44 @@ struct PlayerScreen: View {
                     .ignoresSafeArea(edges: .bottom)
                 )
             }
+            }
+        }
+        .alert("确认彻底删除", isPresented: Binding(
+            get: { deleteConfirmTarget != nil },
+            set: { if !$0 { deleteConfirmTarget = nil } }
+        )) {
+            Button("取消", role: .cancel) {
+                deleteConfirmTarget = nil
+            }
+            Button("彻底删除", role: .destructive) {
+                if let target = deleteConfirmTarget {
+                    deleteConfirmTarget = nil
+                    controller.stopForDeletion()
+                    vm.deleteMedia(item: target)
+                }
+            }
+        } message: {
+            Text("将永久删除源文件「\(deleteConfirmTarget?.name ?? "")」，删除后不可恢复，确定继续吗？")
+        }
+        .alert("整理当前媒体", isPresented: Binding(
+            get: { organizeConfirmTarget != nil },
+            set: { if !$0 { organizeConfirmTarget = nil } }
+        )) {
+            Button("取消", role: .cancel) {
+                organizeConfirmTarget = nil
+            }
+            Button("开始整理") {
+                if let target = organizeConfirmTarget {
+                    organizeConfirmTarget = nil
+                    let chosen = vm.targets.first(where: { $0.id == vm.capabilities.defaultTarget }) ?? vm.targets.first
+                    if let tid = chosen?.id {
+                        vm.organizeSingleMedia(item: target, targetId: tid)
+                    }
+                }
+            }
+        } message: {
+            let chosen = vm.targets.first(where: { $0.id == vm.capabilities.defaultTarget }) ?? vm.targets.first
+            Text("落盘文件名：\(organizeConfirmTarget?.organizedFileName ?? "")\n目标目录：\(chosen?.name ?? "默认目标")")
         }
     }
 

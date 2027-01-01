@@ -2,48 +2,89 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>文件工作区 · reelmark</title>
+  <title>媒体工作区 · reelmark</title>
   <link rel="manifest" href="./manifest.webmanifest"><meta name="theme-color" content="#2563eb">
   <link rel="stylesheet" href="./static/app.css">
 </head>
 <body>
 <header class="topbar">
   <a class="brand" href="./files">reelmark</a>
-  <nav class="nav"><a class="active" href="./files">工作区</a><a href="./organize" data-nav="organize">整理中心</a><a href="./settings" data-nav="settings">设置</a><a href="./m">手机版</a></nav>
-  <div class="top-actions"><button id="theme-btn" class="ghost small" type="button" title="切换主题">🌙</button><button id="logout-btn" class="ghost small" type="button">退出</button></div>
+  <nav class="nav"><a class="active" href="./files">工作区</a><a href="./organize" id="nav-organize-link" data-nav="organize">整理中心</a><a href="./settings" data-nav="settings">设置</a><a href="./m">手机版</a></nav>
+  <div class="top-actions">
+    <span id="global-scan-badge" class="live-pill" hidden></span>
+    <button id="shortcuts-btn" class="ghost small" type="button" title="键盘快捷键速查 (?)">⌨ 快捷键</button>
+    <button id="theme-btn" class="ghost small" type="button" title="切换深浅主题">🌙</button>
+    <button id="logout-btn" class="ghost small" type="button">退出</button>
+  </div>
 </header>
 <div id="toast" class="toast" role="status" hidden></div>
+<datalist id="tag-suggestions"></datalist>
 <main class="workspace" id="workspace">
   <aside class="sidebar" id="sidebar">
     <div class="side-controls">
-      <div class="source-row"><select id="source-select" aria-label="选择源"></select><button id="scan-btn" class="ghost small" type="button">扫描</button></div>
-      <nav id="breadcrumb" class="breadcrumb" aria-label="路径"></nav>
-      <input id="search-input" type="search" placeholder="搜索文件名…  ( / )" autocomplete="off">
+      <div class="source-row"><select id="source-select" aria-label="选择来源目录"></select><button id="scan-btn" class="ghost small" type="button" title="扫描当前来源目录">扫描</button></div>
+      <nav id="breadcrumb" class="breadcrumb" aria-label="目录路径"></nav>
+      <input id="search-input" type="search" placeholder="搜索文件名、标题或分类…  ( / )" autocomplete="off">
       <div class="two-col">
-        <select id="filter-select" aria-label="筛选"><option value="">全部</option><option value="unwatched">未看</option><option value="watched">已看</option><option value="unrated">未评</option><option value="rated">已评</option><option value="organized">已整理</option><option value="missing">缺失</option></select>
-        <select id="sort-select" aria-label="排序"><option value="name:asc">名称 ↑</option><option value="name:desc">名称 ↓</option><option value="size:desc">大小 ↓</option><option value="size:asc">大小 ↑</option><option value="mtime:desc">最新</option><option value="rating:desc">评分 ↓</option><option value="duration:desc">时长 ↓</option></select>
+        <select id="filter-select" aria-label="筛选">
+          <option value="">全部</option>
+          <option value="unwatched">未看</option>
+          <option value="watching">在看</option>
+          <option value="watched">已看</option>
+          <option value="unrated">未评</option>
+          <option value="rated">已评</option>
+          <option value="organized">已整理</option>
+          <option value="missing">缺失</option>
+        </select>
+        <select id="sort-select" aria-label="排序">
+          <option value="name:asc">名称 ↑</option>
+          <option value="name:desc">名称 ↓</option>
+          <option value="mtime:desc">最新修改 ↓</option>
+          <option value="mtime:asc">最早修改 ↑</option>
+          <option value="size:desc">大小 ↓</option>
+          <option value="size:asc">大小 ↑</option>
+          <option value="rating:desc">评分 ↓</option>
+          <option value="rating:asc">评分 ↑</option>
+          <option value="duration:desc">时长 ↓</option>
+          <option value="watched_at:desc">最近观看 ↓</option>
+          <option value="play_count:desc">播放次数 ↓</option>
+        </select>
       </div>
-      <div class="list-meta"><span id="list-summary" class="muted"></span><button id="select-mode-btn" class="ghost small" type="button" aria-pressed="false" title="进入多选模式（快捷键 M）：单击行勾选，Shift 连选，↑↓ 移动，空格勾选，Esc 退出">多选</button></div>
+      <div class="list-meta">
+        <span id="list-summary" class="muted"></span>
+        <div class="view-controls">
+          <div class="seg-group" role="group" aria-label="视图模式">
+            <button id="view-list-btn" class="seg-btn active" type="button" title="高密度列表视图 (V)">☰</button>
+            <button id="view-grid-btn" class="seg-btn" type="button" title="海报卡片墙视图 (V)">⊞</button>
+          </div>
+          <div id="zoom-controls" class="seg-group" hidden>
+            <button id="zoom-out-btn" class="seg-btn" type="button" title="缩小海报卡片 (-)">−</button>
+            <button id="zoom-in-btn" class="seg-btn" type="button" title="放大海报卡片 (+)">+</button>
+          </div>
+          <button id="gallery-expand-btn" class="ghost small" type="button" title="画廊宽栏模式 (G)">⇔</button>
+          <button id="select-mode-btn" class="ghost small" type="button" aria-pressed="false" title="进入多选模式（快捷键 M）：单击勾选，Shift 连选，↑↓ 移动，空格勾选，Esc 退出">多选</button>
+        </div>
+      </div>
       <div id="batch-bar" class="batch-bar" hidden>
         <div class="batch-bar-top"><label class="batch-select-all"><input id="check-all" type="checkbox"> 全选本页</label><strong id="batch-count">已选 0 个</strong><button id="batch-invert" class="link-btn" type="button" title="反选本页">反选</button><button id="batch-clear" class="link-btn" type="button">清空</button><button id="batch-exit" class="ghost small" type="button">退出多选</button><span id="batch-hint" class="muted batch-hint"></span></div>
         <div class="batch-actions">
           <button data-batch="seen" class="ghost small" type="button">标记已看</button>
           <button data-batch="unseen" class="ghost small" type="button">标记未看</button>
           <select id="batch-stars" aria-label="批量评分"><option value="">评分…</option><option value="5">★★★★★</option><option value="4">★★★★</option><option value="3">★★★</option><option value="2">★★</option><option value="1">★</option><option value="0">清除</option></select>
-          <span class="batch-organize-group"><button id="batch-organize" data-m2 class="small" type="button">整理所选</button><button id="batch-organize-watched" data-m2 class="small" type="button" title="整理当前目录（按当前搜索条件）里所有已看的文件，不需要先勾选">整理已观看</button></span>
+          <span class="batch-organize-group"><button id="batch-organize" data-m2 class="small" type="button">整理所选</button><button id="batch-organize-watched" data-m2 class="small" type="button" title="整理当前目录（按当前搜索条件）里所有已看且达标的媒体项，不需要先勾选">整理已观看</button></span>
           <button id="batch-delete" data-m2 class="danger small" type="button">删除</button>
         </div>
         <div class="batch-meta-edit">
           <div class="batch-meta-row">
             <span class="batch-meta-label">改分类</span>
-            <input id="batch-tag-input" type="text" placeholder="新分类，应用到所选文件" autocomplete="off">
+            <input id="batch-tag-input" list="tag-suggestions" type="text" placeholder="新分类（留空可清除分类）" autocomplete="off">
             <button id="batch-tag-apply" class="ghost small" type="button">应用分类</button>
           </div>
           <div class="batch-meta-row">
-            <span class="batch-meta-label">改名字</span>
-            <input id="batch-name-input" type="text" placeholder="如 合集{n}（含 {n} 自动替换序号）" autocomplete="off">
+            <span class="batch-meta-label">改标题</span>
+            <input id="batch-name-input" type="text" placeholder="如 合集{n}（含 {n}/{nn} 自动替换序号）" autocomplete="off">
             <label class="muted batch-seq-label" title="不含 {n} 时自动在末尾加 -1、-2… 防止重名"><input id="batch-name-seq" type="checkbox" checked> 加序号</label>
-            <button id="batch-name-apply" class="ghost small" type="button">应用名字</button>
+            <button id="batch-name-apply" class="ghost small" type="button">应用标题</button>
           </div>
           <div id="batch-name-preview" class="muted batch-name-preview"></div>
         </div>
@@ -52,50 +93,61 @@
     <div id="file-list" class="file-list" role="list"></div>
     <div class="pager"><button id="prev-page" class="ghost small" type="button">上一页</button><span id="page-info" class="muted"></span><button id="next-page" class="ghost small" type="button">下一页</button></div>
   </aside>
-  <div class="splitter" id="splitter" title="拖动调整分栏宽度"></div>
+  <div class="splitter" id="splitter" title="拖动调整分栏宽度（双击恢复默认）"></div>
   <section class="stage" id="stage">
     <div class="stage-head">
-      <div><h1 id="now-name">选择一个视频开始</h1><p id="now-meta" class="muted">单击文件即播放，再次单击暂停/继续</p></div>
-      <div class="stage-buttons"><button id="prev-btn" class="ghost small" type="button" title="上一个 (↑)">⏮ 上一个</button><button id="next-btn" class="ghost small" type="button" title="下一个 (↓)">下一个 ⏭</button></div>
+      <div class="stage-title-wrap"><h1 id="now-name">选择一个媒体项开始</h1><p id="now-meta" class="muted">单击即播放，再次单击暂停/继续 · 按 ? 查看全部快捷键</p></div>
+      <div class="stage-buttons">
+        <button id="theater-btn" class="ghost small" type="button" title="影院宽屏模式 (T)：收起/展开左侧栏">◫ 宽屏</button>
+        <button id="prev-btn" class="ghost small" type="button" title="上一个 (K / ↑)">⏮ 上一个</button>
+        <button id="next-btn" class="ghost small" type="button" title="下一个 (J / ↓)">下一个 ⏭</button>
+      </div>
     </div>
     <div class="player-box" id="player-box">
       <video id="video-player" controls playsinline preload="metadata" hidden></video>
       <audio id="audio-player" controls preload="metadata" hidden></audio>
-      <div id="empty-stage" class="empty-stage"><div class="empty-icon">▶</div><p>左侧单击文件即可播放（切换后自动开始）</p></div>
+      <div id="empty-stage" class="empty-stage"><div class="empty-icon">▶</div><p>左侧单击媒体即可播放（支持列表与海报卡片墙切换）</p></div>
       <button id="big-play" class="big-play" type="button" hidden title="播放（空格）">▶ 播放</button>
-      <div id="decode-error" class="decode-error" hidden><p>浏览器无法解码这个文件</p><a id="download-link" class="button-link" target="_blank" rel="noopener">下载原文件</a> <button id="decode-transcode-btn" type="button" hidden>转码后播放</button></div>
+      <div id="decode-error" class="decode-error" hidden><p>浏览器无法直接解码此媒体编码</p><div style="display:flex;gap:.5rem;justify-content:center;margin-top:.5rem"><a id="download-link" class="button-link" target="_blank" rel="noopener">下载原文件</a> <button id="decode-transcode-btn" type="button" hidden>实时转码播放</button></div></div>
     </div>
     <div class="player-tools">
       <span id="res-info" class="res-info muted" title="视频原始分辨率与当前播放流分辨率">原始：— · 当前：—</span>
-      <label>速度 <select id="speed-select"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label>
-      <label><input id="loop-check" type="checkbox"> 循环</label>
-      <button id="fullscreen-btn" class="ghost small" type="button">全屏</button>
+      <label class="inline-ctrl">速度 <select id="speed-select"><option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label>
+      <label class="inline-ctrl" title="单曲循环 (L)"><input id="loop-check" type="checkbox"> 循环</label>
+      <label class="inline-ctrl" title="当前媒体播完后自动播放列表下一条"><input id="autoplay-next-check" type="checkbox"> 连播</label>
+      <button id="fullscreen-btn" class="ghost small" type="button" title="全屏 (F)">全屏</button>
       <a id="stage-download" class="link" download>下载</a>
       <span class="spacer"></span>
-      <button id="watched-toggle" class="ghost" type="button" disabled>未看</button>
+      <button id="watched-toggle" class="ghost" type="button" disabled title="切换已看/未看 (W)">未看</button>
       <select id="transcode-profile" class="small" hidden aria-label="转码档位"><option value="540p">540p 省流</option><option value="720p" selected>720p</option><option value="1080p">1080p</option></select>
       <button id="transcode-btn" type="button" hidden>转码播放</button>
     </div>
+    <div id="live-job-bar" class="live-job-bar" hidden>
+      <div class="live-job-text" id="live-job-text">正在整理…</div>
+      <div class="progress-track"><div class="progress-fill" id="live-job-fill" style="width:0%"></div></div>
+    </div>
     <div class="organize-strip">
       <div class="strip-row strip-row-meta">
-        <span id="org-stars" class="stars big" title="评分（保存到服务端，同时用于文件名模板星级）" aria-label="评分"></span>
-        <input id="org-tag" type="text" placeholder="分类 (tag)" aria-label="tag">
-        <input id="org-name" type="text" placeholder="文件名称" aria-label="名字" class="grow">
-        <button id="org-meta-save" class="ghost small" type="button" title="保存分类和名字（输入框内按回车也可保存）">保存</button>
-        <label class="dice-label" title="整理时自动追加 6 位随机后缀"><input id="org-dice" type="checkbox"> 🎲</label>
+        <span id="org-stars" class="stars big" title="评分 1-5 星（快捷键 1-5，0 清除）" aria-label="评分"></span>
+        <input id="org-tag" list="tag-suggestions" type="text" placeholder="分类 (Tag)" aria-label="分类">
+        <input id="org-name" type="text" placeholder="归档标题" aria-label="标题" class="grow">
+        <button id="org-meta-save" class="ghost small" type="button" title="保存分类和标题（回车也可保存）">保存</button>
+        <label class="dice-label" title="整理时自动追加 6 位随机后缀防重"><input id="org-dice" type="checkbox"> 🎲</label>
       </div>
+      <div id="quick-tag-chips" class="quick-tag-chips" hidden></div>
       <div class="strip-row strip-row-dest">
-        <select id="org-target" aria-label="目标目录"></select>
-        <input id="org-subdir" type="text" placeholder="额外子目录（可选，一般留空）" class="subdir-input" aria-label="额外子目录" title="在目标的「子目录模板」（默认按分类建目录）之后再追加一层；一般留空即可">
-        <button id="org-subdir-browse" class="ghost small" type="button" title="选择或新建子目录">📁</button>
+        <select id="org-target" aria-label="整理目标"></select>
+        <input id="org-subdir" type="text" placeholder="附加子目录（可选，一般留空）" class="subdir-input" aria-label="附加子目录" title="在目标的「子目录模板」之后再追加一层；一般留空即可">
+        <button id="org-subdir-browse" class="ghost small" type="button" title="选择或新建目标子目录">📁</button>
         <span class="spacer"></span>
-        <button id="organize-btn" data-m2 type="button">整理</button>
-        <button id="delete-btn" data-m2 class="danger" type="button">删除</button>
+        <button id="organize-btn" data-m2 type="button" title="立即整理当前媒体 (O)">整理</button>
+        <button id="delete-btn" data-m2 class="danger" type="button" title="彻底删除当前媒体 (Delete)">删除</button>
       </div>
       <div class="preview-line">
         <span class="preview-pair"><span class="preview-lbl">预览：</span><code id="name-preview">4星-未分类-未命名.mp4</code></span>
         <span class="preview-pair dst-line"><span class="preview-lbl">→ 实际落点：</span><code id="dst-preview">—</code></span>
         <span id="dst-warn" class="warn-text"></span>
+        <span class="spacer"></span>
         <span id="scan-status" class="muted"></span>
       </div>
     </div>

@@ -44,22 +44,23 @@ type Options struct {
 
 // Server implements the headless Reelmark REST/SSE/streaming API with zero web-UI dependency.
 type Server struct {
-	mu           sync.RWMutex
-	progressMu   sync.Mutex
-	progressLast map[int64]time.Time
-	cfg          *config.Config
-	opts         Options
-	db           *store.Store
-	auth         *auth.Authenticator
-	scanner      *scan.Manager
-	apiMux       *http.ServeMux
-	log          *slog.Logger
-	hub          *sseHub
-	baseDir      string
-	organizer    *organize.Engine
-	ctx          context.Context
-	cancel       context.CancelFunc
-	transcoder   *transcode.Manager
+	mu             sync.RWMutex
+	progressMu     sync.Mutex
+	progressLast   map[int64]time.Time
+	scanScheduleCh chan struct{}
+	cfg            *config.Config
+	opts           Options
+	db             *store.Store
+	auth           *auth.Authenticator
+	scanner        *scan.Manager
+	apiMux         *http.ServeMux
+	log            *slog.Logger
+	hub            *sseHub
+	baseDir        string
+	organizer      *organize.Engine
+	ctx            context.Context
+	cancel         context.CancelFunc
+	transcoder     *transcode.Manager
 }
 
 func New(opts Options, db *store.Store, cfg *config.Config) (*Server, error) {
@@ -82,12 +83,14 @@ func New(opts Options, db *store.Store, cfg *config.Config) (*Server, error) {
 	s := &Server{
 		ctx: ctx, cancel: cancel,
 		cfg: cfg, opts: opts, db: db, auth: au, baseDir: baseDir,
-		log:          slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
-		hub:          newSSEHub(),
-		apiMux:       http.NewServeMux(),
-		progressLast: map[int64]time.Time{},
+		log:            slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
+		hub:            newSSEHub(),
+		apiMux:         http.NewServeMux(),
+		progressLast:   map[int64]time.Time{},
+		scanScheduleCh: make(chan struct{}, 1),
 	}
 	s.scanner = scan.NewManager(db, s.broadcast)
+	s.scanner.SetContext(ctx)
 	s.organizer = organize.New(db, opts.ConfigPath, s.Config, s.broadcast)
 	s.organizer.Start(s.ctx)
 	cacheDir := opts.CacheDir
@@ -102,7 +105,12 @@ func New(opts Options, db *store.Store, cfg *config.Config) (*Server, error) {
 
 func (s *Server) Scanner() *scan.Manager { return s.scanner }
 func (s *Server) DB() *store.Store       { return s.db }
-func (s *Server) Close()                 { s.cancel() }
+func (s *Server) Close() {
+	s.cancel()
+	if s.organizer != nil {
+		s.organizer.Wait()
+	}
+}
 func (s *Server) Version() string        { return s.opts.Version }
 func (s *Server) BaseURL() string        { return s.Config().Server.BaseURL }
 func (s *Server) Logger() *slog.Logger   { return s.log }
@@ -120,8 +128,18 @@ func (s *Server) SetConfig(input *config.Config) error {
 		return fmt.Errorf("%s", strings.Join(errs, "; "))
 	}
 	s.mu.Lock()
+	prevInterval := ""
+	if s.cfg != nil {
+		prevInterval = s.cfg.Scan.Interval
+	}
 	s.cfg = cfg
 	s.mu.Unlock()
+	if prevInterval != cfg.Scan.Interval {
+		select {
+		case s.scanScheduleCh <- struct{}{}:
+		default:
+		}
+	}
 	return s.db.SyncSources(context.Background(), cfg.Sources, s.baseDir)
 }
 
@@ -182,15 +200,17 @@ func (s *Server) registerAPIRoutes() {
 	s.apiMux.Handle("GET /auth/me", s.requireAuth(http.HandlerFunc(s.handleMe)))
 	s.apiMux.Handle("POST /auth/password", s.requireAuth(s.checkOrigin(http.HandlerFunc(s.handlePassword))))
 
-	// Sources, scanning, browsing & real-time events
+	// Sources, scanning, browsing, tags & real-time events
 	s.apiMux.Handle("GET /sources", s.requireAuth(http.HandlerFunc(s.handleSources)))
+	s.apiMux.Handle("GET /tags", s.requireAuth(http.HandlerFunc(s.handleTags)))
 	s.apiMux.Handle("POST /scan", s.requireAuth(s.checkOrigin(http.HandlerFunc(s.handleScan))))
 	s.apiMux.Handle("GET /scan/status", s.requireAuth(http.HandlerFunc(s.handleScanStatus)))
 	s.apiMux.Handle("GET /events", s.requireAuth(http.HandlerFunc(s.handleEvents)))
 	s.apiMux.Handle("GET /browse", s.requireAuth(http.HandlerFunc(s.handleBrowse)))
 
-	// Media item operations & streaming
+	// Media item operations, thumbnails & streaming
 	s.apiMux.Handle("GET /media/{id}", s.requireAuth(http.HandlerFunc(s.handleMediaGet)))
+	s.apiMux.Handle("GET /media/{id}/thumb", s.requireAuth(http.HandlerFunc(s.handleMediaThumb)))
 	s.apiMux.Handle("GET /media/{id}/stream", s.requireAuth(http.HandlerFunc(s.handleStream)))
 	s.apiMux.Handle("POST /media/{id}/rating", s.requireAuth(s.checkOrigin(http.HandlerFunc(s.handleRating))))
 	s.apiMux.Handle("POST /media/{id}/org-meta", s.requireAuth(s.checkOrigin(http.HandlerFunc(s.handleOrgMeta))))
@@ -243,11 +263,15 @@ func (s *Server) handleOpenAPI(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write(docs.OpenAPI)
 }
 
+func isLongLivedStreamPath(p string) bool {
+	return strings.HasSuffix(p, "/events") || strings.HasSuffix(p, "/stream") || strings.Contains(p, "/hls/") || strings.HasSuffix(p, "/thumb")
+}
+
 func (s *Server) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
 		defer func() {
-			if d := time.Since(started); d > time.Second {
+			if d := time.Since(started); d > time.Second && !isLongLivedStreamPath(r.URL.Path) {
 				s.log.Warn("slow request", "method", r.Method, "path", r.URL.Path, "duration", d)
 			}
 		}()
@@ -330,12 +354,18 @@ func (s *Server) authMethod(r *http.Request) (string, bool) {
 		}
 		return "", false
 	}
-	c, err := r.Cookie(SessionCookie)
-	if err != nil {
-		return "", false
+	if c, err := r.Cookie(SessionCookie); err == nil {
+		if s.auth.Verify(c.Value, cfg.Auth.Username, cfg.Auth.PasswordHash) {
+			return "cookie", true
+		}
 	}
-	if s.auth.Verify(c.Value, cfg.Auth.Username, cfg.Auth.PasswordHash) {
-		return "cookie", true
+	// Allow ?token=<bearer> on read-only media/thumb/SSE endpoints for native <img>/<video>/EventSource tags.
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && isLongLivedStreamPath(r.URL.Path) {
+		if qtok := strings.TrimSpace(r.URL.Query().Get("token")); qtok != "" {
+			if s.auth.Verify(qtok, cfg.Auth.Username, cfg.Auth.PasswordHash) {
+				return "bearer", true
+			}
+		}
 	}
 	return "", false
 }

@@ -85,7 +85,12 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 			"confirm_delete":   cfg.UI.ConfirmDelete,
 			"confirm_organize": cfg.Organize.ConfirmOrganize,
 			"default_target":   cfg.Organize.DefaultTarget,
+			"min_stars":        cfg.Organize.MinStars,
+			"require_watched":  cfg.Organize.RequireWatched,
 			"sse":              true,
+			"thumbs":           true,
+			"tags":             true,
+			"watching_filter":  true,
 		},
 	})
 }

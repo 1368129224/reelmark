@@ -7,6 +7,7 @@ import okhttp3.OkHttpClient
 import retrofit2.HttpException
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 class ReelmarkClient(
@@ -22,17 +23,45 @@ class ReelmarkClient(
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
             .addInterceptor { chain ->
+                val orig = chain.request()
                 val reqBuilder =
-                    chain
-                        .request()
+                    orig
                         .newBuilder()
                         .header("Accept", "application/json")
                 val tok = tokenProvider()
-                if (tok.isNotBlank() && chain.request().header("Authorization") == null) {
+                if (tok.isNotBlank() && orig.header("Authorization") == null) {
                     reqBuilder.header("Authorization", "Bearer $tok")
                 }
-                chain.proceed(reqBuilder.build())
+                val req = reqBuilder.build()
+                val canRetry = req.method.equals("GET", ignoreCase = true) || req.method.equals("HEAD", ignoreCase = true)
+                val maxRetries = if (canRetry) MAX_TIMEOUT_RETRIES else 0
+
+                var lastErr: IOException? = null
+                for (attempt in 0..maxRetries) {
+                    try {
+                        val resp = chain.proceed(req)
+                        if (canRetry && (resp.code == 408 || resp.code == 502 || resp.code == 503 || resp.code == 504) &&
+                            attempt < maxRetries
+                        ) {
+                            resp.close()
+                            Thread.sleep(minOf(2000L, 200L * (attempt + 1)))
+                            continue
+                        }
+                        return@addInterceptor resp
+                    } catch (e: IOException) {
+                        lastErr = e
+                        if (attempt >= maxRetries) break
+                        try {
+                            Thread.sleep(minOf(2000L, 200L * (attempt + 1)))
+                        } catch (_: InterruptedException) {
+                            Thread.currentThread().interrupt()
+                            break
+                        }
+                    }
+                }
+                throw lastErr ?: IOException("网络请求超时")
             }.build()
 
     val api: ReelmarkApi =
@@ -59,9 +88,17 @@ class ReelmarkClient(
                 if (!parsed?.error.isNullOrBlank()) {
                     return parsed?.error ?: "HTTP ${throwable.code()}"
                 }
+                val listMsg = parsed?.errors?.filter { it.isNotBlank() }?.joinToString("；")
+                if (!listMsg.isNullOrBlank()) {
+                    return listMsg
+                }
             }
             return "HTTP ${throwable.code()}"
         }
         return throwable.message ?: "网络请求失败"
+    }
+
+    companion object {
+        const val MAX_TIMEOUT_RETRIES = 3
     }
 }

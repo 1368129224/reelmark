@@ -198,6 +198,9 @@ final class ReelmarkRepository {
         )
         var updated = item
         updated.watched = watched
+        if !watched {
+            updated.position = 0.0
+        }
         return updated
     }
 

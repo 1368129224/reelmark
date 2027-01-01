@@ -195,7 +195,10 @@ func validID(id string) bool {
 		return false
 	}
 	for _, r := range id {
-		if r == '_' || r == '-' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r > 127 {
+		if r == '_' || r == '-' || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			continue
+		}
+		if r > 127 && !strings.ContainsRune(" \t\r\n/\\:*?\"<>|　", r) {
 			continue
 		}
 		return false
@@ -257,8 +260,8 @@ func (c *Config) Validate() []string {
 			errs = append(errs, fmt.Sprintf("targets[%d].subdir_template 无效: %v", i, err))
 		}
 	}
-	if c.Organize.MinStars < 1 || c.Organize.MinStars > 5 {
-		errs = append(errs, "organize.min_stars 必须在 1-5 之间")
+	if c.Organize.MinStars < 0 || c.Organize.MinStars > 5 {
+		errs = append(errs, "organize.min_stars 必须在 0-5 之间")
 	}
 	if c.Playback.WatchedThreshold < 0 || c.Playback.WatchedThreshold > 1 {
 		errs = append(errs, "playback.watched_threshold 必须在 0-1 之间")

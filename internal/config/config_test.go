@@ -65,3 +65,29 @@ func TestValidateRejectsBadConfig(t *testing.T) {
 		t.Fatal("expected validation errors")
 	}
 }
+
+func TestSaveClearsEmptiedArrayTablesAndPadIntWorks(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "config.toml")
+	c := Default()
+	c.Sources = []Source{{ID: "s1", Name: "S1", Path: "/tmp/s1", Enabled: true}}
+	c.Targets = []Target{{ID: "t1", Name: "T1", Path: "/tmp/t1", Mode: "move", OnConflict: "rename", Template: "{{ pad 2 .Index }}-{{ .Name }}"}}
+	if errs := c.Validate(); len(errs) > 0 {
+		t.Fatalf("pad 2 .Index should validate cleanly: %v", errs)
+	}
+	if err := Save(p, c); err != nil {
+		t.Fatal(err)
+	}
+	c.Sources = nil
+	c.Targets = nil
+	if err := Save(p, c); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reloaded.Sources) != 0 || len(reloaded.Targets) != 0 {
+		t.Fatalf("emptied array tables should be removed from config.toml, got sources=%d targets=%d", len(reloaded.Sources), len(reloaded.Targets))
+	}
+}

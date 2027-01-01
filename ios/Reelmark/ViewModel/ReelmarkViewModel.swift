@@ -33,10 +33,15 @@ final class ReelmarkViewModel: ObservableObject {
     @Published var dirs: [String] = []
     @Published var items: [MediaItem] = []
     @Published var totalItems: Int = 0
+    @Published var currentPage: Int = 1
+    @Published var loadingMore: Bool = false
     @Published var selectedIds: Set<Int64> = []
     @Published var batchBusy: Bool = false
     @Published var filter: String = ""
+    @Published var sortField: String = "name"
+    @Published var sortOrder: String = "asc"
     @Published var searchQuery: String = ""
+    @Published var capabilities: Capabilities = Capabilities()
     @Published var browseLoading: Bool = false
     @Published var browseError: String = ""
 
@@ -92,7 +97,7 @@ final class ReelmarkViewModel: ObservableObject {
     func setTranscodeEnabled(_ enabled: Bool) {
         let targetQuality: String
         if enabled {
-            targetQuality = (streamQuality == "1080p" || streamQuality == "720p") ? streamQuality : lastTranscodeProfile
+            targetQuality = (streamQuality == "1080p" || streamQuality == "720p" || streamQuality == "540p") ? streamQuality : lastTranscodeProfile
         } else {
             targetQuality = "orig"
         }
@@ -100,7 +105,7 @@ final class ReelmarkViewModel: ObservableObject {
     }
 
     func setStreamQuality(_ quality: String) {
-        let normalized = (quality == "1080p" || quality == "720p") ? quality : "orig"
+        let normalized = (quality == "1080p" || quality == "720p" || quality == "540p") ? quality : "orig"
         let enabled = normalized != "orig"
         if enabled {
             lastTranscodeProfile = normalized
@@ -145,7 +150,8 @@ final class ReelmarkViewModel: ObservableObject {
             browseLoading = true
             browseError = ""
             do {
-                _ = try await repository.verifySession()
+                let me = try await repository.verifySession()
+                capabilities = me.capabilities
                 await loadSourcesAndBrowseAsync()
             } catch {
                 if let apiErr = error as? ReelmarkAPIError, apiErr.isUnauthorized {
@@ -203,6 +209,9 @@ final class ReelmarkViewModel: ObservableObject {
                 loginLoading = false
                 loginError = ""
                 screen = .browse
+                if let me = try? await repository.verifySession() {
+                    capabilities = me.capabilities
+                }
                 await loadSourcesAndBrowseAsync()
             } catch {
                 loginLoading = false
@@ -316,6 +325,16 @@ final class ReelmarkViewModel: ObservableObject {
     func setFilter(_ nextFilter: String) {
         guard nextFilter != filter else { return }
         filter = nextFilter
+        selectedIds = []
+        Task {
+            await fetchBrowse(sourceId: selectedSourceId, dir: currentDir)
+        }
+    }
+
+    func setSort(field: String, order: String) {
+        guard field != sortField || order != sortOrder else { return }
+        sortField = field
+        sortOrder = order
         Task {
             await fetchBrowse(sourceId: selectedSourceId, dir: currentDir)
         }
@@ -324,6 +343,38 @@ final class ReelmarkViewModel: ObservableObject {
     func submitSearch() {
         Task {
             await fetchBrowse(sourceId: selectedSourceId, dir: currentDir)
+        }
+    }
+
+    func loadMoreBrowse() {
+        guard !loadingMore, !browseLoading, items.count < totalItems, !selectedSourceId.isEmpty else { return }
+        let nextPage = currentPage + 1
+        Task {
+            loadingMore = true
+            do {
+                let res = try await repository.browse(
+                    sourceId: selectedSourceId,
+                    path: currentDir,
+                    query: searchQuery.trimmingCharacters(in: .whitespacesAndNewlines),
+                    filter: filter,
+                    sort: sortField,
+                    order: sortOrder,
+                    page: nextPage,
+                    pageSize: 200
+                )
+                let seen = Set(items.map { $0.id })
+                items.append(contentsOf: res.items.filter { !seen.contains($0.id) })
+                totalItems = res.total
+                currentPage = nextPage
+                loadingMore = false
+            } catch {
+                loadingMore = false
+                if let apiErr = error as? ReelmarkAPIError, apiErr.isUnauthorized {
+                    handleAuthOrError(error)
+                } else {
+                    showToast("加载更多失败：\(repository.formatError(error))")
+                }
+            }
         }
     }
 
@@ -340,14 +391,17 @@ final class ReelmarkViewModel: ObservableObject {
                 path: dir,
                 query: searchQuery.trimmingCharacters(in: .whitespacesAndNewlines),
                 filter: filter,
+                sort: sortField,
+                order: sortOrder,
                 page: 1,
-                pageSize: 300
+                pageSize: 200
             )
             currentDir = res.dir
             breadcrumb = res.breadcrumb
             dirs = res.dirs
             items = res.items
             totalItems = res.total
+            currentPage = 1
             browseLoading = false
             browseError = ""
         } catch {
@@ -633,6 +687,9 @@ final class ReelmarkViewModel: ObservableObject {
         let next = !item.watched
         var optimistic = item
         optimistic.watched = next
+        if !next {
+            optimistic.position = 0.0
+        }
         replaceItem(optimistic)
         showToast(next ? "已标为已看" : "已标为未看", durationSec: 1.6)
 
@@ -642,7 +699,51 @@ final class ReelmarkViewModel: ObservableObject {
                 replaceItem(persisted)
             } catch {
                 replaceItem(item)
-                showToast("更新失败：\(repository.formatError(error))")
+                if let apiErr = error as? ReelmarkAPIError, apiErr.isUnauthorized {
+                    handleAuthOrError(error)
+                } else {
+                    showToast("更新失败：\(repository.formatError(error))")
+                }
+            }
+        }
+    }
+
+    func organizeSingleMedia(item: MediaItem, targetId: String) {
+        guard !targetId.isEmpty, !batchBusy else { return }
+        Task {
+            batchBusy = true
+            showToast("正在整理…", durationSec: 2.0)
+            do {
+                let batchId = try await repository.runOrganize(targetId: targetId, ids: [item.id])
+                var batch = try await repository.getOrganizeBatch(batchId: batchId)
+                var attempts = 0
+                while batch.status == "running" && attempts < 180 {
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    batch = try await repository.getOrganizeBatch(batchId: batchId)
+                    attempts += 1
+                }
+                if batch.mode == "move" && batch.okCount > 0 {
+                    let remaining = items.filter { $0.id != item.id }
+                    items = remaining
+                    totalItems = max(0, totalItems - 1)
+                    if remaining.isEmpty {
+                        playerCurrentIndex = 0
+                        if screen == .player {
+                            screen = .browse
+                        }
+                    } else {
+                        playerCurrentIndex = min(max(playerCurrentIndex, 0), remaining.count - 1)
+                    }
+                }
+                batchBusy = false
+                showToast(batch.okCount > 0 ? "整理完成" : "整理失败（\(batch.failCount) 项失败）")
+            } catch {
+                batchBusy = false
+                if let apiErr = error as? ReelmarkAPIError, apiErr.isUnauthorized {
+                    handleAuthOrError(error)
+                } else {
+                    showToast("整理失败：\(repository.formatError(error))")
+                }
             }
         }
     }

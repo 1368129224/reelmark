@@ -109,7 +109,8 @@ func (s *Server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 	prev := s.Config()
 	next, err := s.mergeSettings(b)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "errors": strings.Split(err.Error(), "；")})
+		errs := strings.Split(err.Error(), "；")
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "errors": errs, "error": strings.Join(errs, "；")})
 		return
 	}
 	if err := s.SaveConfig(next); err != nil {
@@ -150,17 +151,16 @@ func (s *Server) handlePreviewName(w http.ResponseWriter, r *http.Request) {
 		SubdirTemplate string `json:"subdir_template"`
 		TargetID       string `json:"target_id"`
 		Subdir         string `json:"subdir"`
-		Stars          int    `json:"stars"`
+		Stars          *int   `json:"stars"`
 		Tag            string `json:"tag"`
 		Name           string `json:"name"`
 		Ext            string `json:"ext"`
+		Suffix         bool   `json:"suffix"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误"})
 		return
 	}
-	// With a target id the preview mirrors exactly what organising will do: the target's own
-	// template + sub-directory template, then the extra sub-directory typed in the workspace.
 	root := ""
 	if body.TargetID != "" {
 		if t, ok := s.Config().Target(body.TargetID); ok {
@@ -173,14 +173,20 @@ func (s *Server) handlePreviewName(w http.ResponseWriter, r *http.Request) {
 			root = configTargetPath(s.opts.ConfigPath, t.Path)
 		}
 	}
-	if body.Stars < 1 || body.Stars > 5 {
-		body.Stars = 4
+	stars := 4
+	if body.Stars != nil {
+		stars = *body.Stars
+		if stars < 0 || stars > 5 {
+			stars = 4
+		}
 	}
-	if body.Tag == "" {
-		body.Tag = "未分类"
+	rawTag := strings.TrimSpace(body.Tag)
+	if rawTag == "" {
+		rawTag = "未分类"
 	}
-	if body.Name == "" {
-		body.Name = "标题"
+	rawName := strings.TrimSpace(body.Name)
+	if rawName == "" {
+		rawName = "标题"
 	}
 	if body.Ext == "" {
 		body.Ext = "mp4"
@@ -190,8 +196,16 @@ func (s *Server) handlePreviewName(w http.ResponseWriter, r *http.Request) {
 		ext = "." + ext
 	}
 	now := timeNow()
-	data := naming.TemplateData(body.Stars, body.Tag+"/"+body.Name+ext, 0, 0, 0, 1, "", now)
-	data["Tag"], data["Name"] = body.Tag, body.Name
+	cleanTag := naming.Sanitize(rawTag)
+	cleanName := naming.Sanitize(rawName)
+	data := naming.TemplateData(stars, cleanTag+"/"+cleanName+ext, 0, 0, 0, 1, "main", now)
+	data["Tag"] = cleanTag
+	data["RawTag"] = rawTag
+	data["Name"] = cleanName
+	data["RawName"] = rawName
+	if body.Suffix {
+		data["Name"] = cleanName + "-xxxxxx"
+	}
 	raw, err := config.RenderTemplate(body.Template, data)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})

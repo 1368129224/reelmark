@@ -6,6 +6,7 @@ package scan
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -38,18 +39,34 @@ type Status struct {
 	Error      string    `json:"error,omitempty"`
 }
 
+type devIno struct {
+	dev uint64
+	ino uint64
+}
+
 type Manager struct {
-	mu     sync.Mutex
-	st     Status
-	db     *store.Store
-	genSeq atomic.Int64
-	emit   func(string, any)
+	mu       sync.Mutex
+	st       Status
+	lastEmit time.Time
+	ctx      context.Context
+	db       *store.Store
+	genSeq   atomic.Int64
+	emit     func(string, any)
 }
 
 func NewManager(db *store.Store, emit func(string, any)) *Manager {
-	m := &Manager{db: db, emit: emit}
+	m := &Manager{db: db, emit: emit, ctx: context.Background()}
 	m.genSeq.Store(time.Now().UnixNano())
 	return m
+}
+
+func (m *Manager) SetContext(ctx context.Context) {
+	if ctx == nil {
+		return
+	}
+	m.mu.Lock()
+	m.ctx = ctx
+	m.mu.Unlock()
 }
 
 func (m *Manager) Status() Status {
@@ -58,12 +75,17 @@ func (m *Manager) Status() Status {
 	return m.st
 }
 
-func (m *Manager) setStatus(fn func(*Status)) {
+func (m *Manager) setStatus(fn func(*Status), forceEmit bool) {
 	m.mu.Lock()
 	fn(&m.st)
+	now := time.Now()
+	shouldEmit := forceEmit || now.Sub(m.lastEmit) >= 150*time.Millisecond
+	if shouldEmit {
+		m.lastEmit = now
+	}
 	s := m.st
 	m.mu.Unlock()
-	if m.emit != nil {
+	if shouldEmit && m.emit != nil {
 		m.emit("scan", s)
 	}
 }
@@ -76,28 +98,37 @@ func (m *Manager) Trigger(sources []config.Source, baseDir string, onlySource st
 		}
 	}
 	if onlySource != "" && len(selected) == 0 {
-		return 0, errors.New("源不存在或未启用")
+		return 0, errors.New("来源目录不存在或未启用")
 	}
 	m.mu.Lock()
 	if m.st.Running {
 		m.mu.Unlock()
 		return 0, errors.New("扫描正在进行中")
 	}
+	sid := m.genSeq.Add(1)
 	m.st = Status{Running: true, Source: onlySource, Phase: "starting", StartedAt: time.Now()}
-	sid := m.st.StartedAt.UnixNano()
+	m.lastEmit = time.Now()
+	parentCtx := m.ctx
+	s := m.st
 	m.mu.Unlock()
+	if m.emit != nil {
+		m.emit("scan", s)
+	}
 	allCopy := append([]config.Source(nil), sources...)
-	go m.run(allCopy, selected, baseDir, opts, followSymlinks, sid)
+	go m.run(parentCtx, allCopy, selected, baseDir, opts, followSymlinks, sid)
 	return sid, nil
 }
 
-func (m *Manager) run(allSources, selected []config.Source, baseDir string, opts config.ScanConfig, followSymlinks bool, sid int64) {
-	start := time.Now()
+func (m *Manager) run(ctx context.Context, allSources, selected []config.Source, baseDir string, opts config.ScanConfig, followSymlinks bool, sid int64) {
 	var allErr []string
-	_ = m.db.SyncSources(context.Background(), allSources, baseDir)
+	_ = m.db.SyncSources(ctx, allSources, baseDir)
 	for _, src := range selected {
+		if ctx.Err() != nil {
+			allErr = append(allErr, "扫描已中止")
+			break
+		}
 		root := config.ResolvePath(filepath.Join(baseDir, "config.toml"), src.Path)
-		err := m.scanSource(context.Background(), src.ID, root, src.Exclude, opts.ExtraExt, followSymlinks, sid)
+		err := m.scanSource(ctx, src.ID, root, src.Exclude, opts.ExtraExt, followSymlinks, sid)
 		if err != nil {
 			allErr = append(allErr, src.ID+": "+err.Error())
 		}
@@ -111,11 +142,35 @@ func (m *Manager) run(allSources, selected []config.Source, baseDir string, opts
 			st.Error = strings.Join(allErr, "; ")
 			st.Phase = "done_with_errors"
 		}
-	})
-	_ = start
+	}, true)
+}
+
+func fileDevIno(info os.FileInfo) (devIno, int64) {
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		return devIno{dev: uint64(st.Dev), ino: uint64(st.Ino)}, int64(st.Ino)
+	}
+	return devIno{}, 0
 }
 
 func (m *Manager) scanSource(ctx context.Context, sourceID, root string, exclude, extraExt []string, followSymlinks bool, gen int64) error {
+	// Guard against unmounted/unreadable source roots: never mark the library missing if the root itself is inaccessible.
+	rootInfo, err := os.Stat(root)
+	if err != nil {
+		return fmt.Errorf("来源目录不可访问 (%s): %w", root, err)
+	}
+	if !rootInfo.IsDir() {
+		return fmt.Errorf("来源路径不是目录: %s", root)
+	}
+	if f, err := os.Open(root); err != nil {
+		return fmt.Errorf("来源目录无法读取 (%s): %w", root, err)
+	} else {
+		_, rerr := f.Readdirnames(1)
+		_ = f.Close()
+		if rerr != nil && !errors.Is(rerr, os.ErrNotExist) && rerr.Error() != "EOF" {
+			return fmt.Errorf("来源目录读取异常 (%s): %w", root, rerr)
+		}
+	}
+
 	allowed := map[string]bool{}
 	for k := range VideoExt {
 		allowed[k] = true
@@ -124,12 +179,16 @@ func (m *Manager) scanSource(ctx context.Context, sourceID, root string, exclude
 		allowed[k] = true
 	}
 	for _, e := range extraExt {
-		e = strings.ToLower(e)
+		e = strings.ToLower(strings.TrimSpace(e))
+		if e == "" {
+			continue
+		}
 		if !strings.HasPrefix(e, ".") {
 			e = "." + e
 		}
 		allowed[e] = true
 	}
+
 	var batch []store.ScanItem
 	flush := func() error {
 		if len(batch) == 0 {
@@ -139,63 +198,115 @@ func (m *Manager) scanSource(ctx context.Context, sourceID, root string, exclude
 		batch = batch[:0]
 		return err
 	}
-	m.setStatus(func(st *Status) { st.Source = sourceID; st.Phase = "walking" })
-	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if walkErr != nil {
-			return nil
-		}
-		rel, err := filepath.Rel(root, p)
-		if err != nil || rel == "." {
-			return nil
-		}
-		relSlash := filepath.ToSlash(rel)
-		if excluded(relSlash, exclude) {
-			if d.IsDir() {
-				return filepath.SkipDir
+
+	visitedDirs := map[devIno]bool{}
+	if id, _ := fileDevIno(rootInfo); id.ino != 0 {
+		visitedDirs[id] = true
+	}
+
+	m.setStatus(func(st *Status) { st.Source = sourceID; st.Phase = "walking" }, true)
+
+	var walkTree func(physRoot, relPrefix string) error
+	walkTree = func(physRoot, relPrefix string) error {
+		return filepath.WalkDir(physRoot, func(p string, d fs.DirEntry, walkErr error) error {
+			if ctx.Err() != nil {
+				return ctx.Err()
 			}
-			return nil
-		}
-		if d.Type()&os.ModeSymlink != 0 {
-			if d.IsDir() && !followSymlinks {
-				return filepath.SkipDir
-			}
-			info, err := d.Info()
-			if err != nil || !info.Mode().IsRegular() {
+			if walkErr != nil {
 				return nil
 			}
-		} else if d.IsDir() {
+			subRel, err := filepath.Rel(physRoot, p)
+			if err != nil || subRel == "." {
+				return nil
+			}
+			rel := subRel
+			if relPrefix != "" {
+				rel = filepath.Join(relPrefix, subRel)
+			}
+			relSlash := filepath.ToSlash(rel)
+
+			isSym := d.Type()&os.ModeSymlink != 0
+			if excluded(relSlash, exclude) {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+
+			var info os.FileInfo
+			if isSym {
+				if !followSymlinks {
+					return nil
+				}
+				targetInfo, serr := os.Stat(p)
+				if serr != nil {
+					return nil
+				}
+				if targetInfo.IsDir() {
+					id, _ := fileDevIno(targetInfo)
+					if id.ino != 0 {
+						if visitedDirs[id] {
+							return nil // cycle guard
+						}
+						visitedDirs[id] = true
+					}
+					realDir, rerr := filepath.EvalSymlinks(p)
+					if rerr != nil {
+						return nil
+					}
+					return walkTree(realDir, rel)
+				}
+				if !targetInfo.Mode().IsRegular() {
+					return nil
+				}
+				info = targetInfo
+			} else if d.IsDir() {
+				if dirInfo, derr := d.Info(); derr == nil {
+					if id, _ := fileDevIno(dirInfo); id.ino != 0 {
+						visitedDirs[id] = true
+					}
+				}
+				return nil
+			} else if !d.Type().IsRegular() {
+				return nil
+			}
+
+			ext := strings.ToLower(filepath.Ext(rel))
+			if !allowed[ext] {
+				return nil
+			}
+			if info == nil {
+				info, err = d.Info()
+				if err != nil {
+					return nil
+				}
+			}
+			_, ino := fileDevIno(info)
+			batch = append(batch, store.ScanItem{
+				RelPath: relSlash,
+				Size:    info.Size(),
+				MtimeNS: info.ModTime().UnixNano(),
+				Inode:   ino,
+				Ext:     ext,
+				ScanGen: gen,
+			})
+			m.setStatus(func(st *Status) { st.Seen++ }, false)
+			if len(batch) >= 500 {
+				return flush()
+			}
 			return nil
-		} else if !d.Type().IsRegular() {
-			return nil
-		}
-		ext := strings.ToLower(filepath.Ext(rel))
-		if !allowed[ext] {
-			return nil
-		}
-		info, err := d.Info()
-		if err != nil {
-			return nil
-		}
-		var ino int64
-		if st, ok := info.Sys().(*syscall.Stat_t); ok {
-			ino = int64(st.Ino)
-		}
-		batch = append(batch, store.ScanItem{RelPath: relSlash, Size: info.Size(), MtimeNS: info.ModTime().UnixNano(), Inode: ino, Ext: ext, ScanGen: gen})
-		m.setStatus(func(st *Status) { st.Seen++ })
-		if len(batch) >= 500 {
-			return flush()
-		}
-		return nil
-	})
-	if err != nil {
+		})
+	}
+
+	if err := walkTree(root, ""); err != nil {
 		_ = flush()
 		return err
 	}
 	if err := flush(); err != nil {
 		return err
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 	_, err = m.db.MarkMissingAfterScan(ctx, sourceID, gen)
 	return err

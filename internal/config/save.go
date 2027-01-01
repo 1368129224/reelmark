@@ -272,21 +272,30 @@ func valueEnd(lines []string, start, col int) (int, string) {
 
 // replaceArrayTables replaces only [[sources]] or [[targets]] blocks. If their
 // parsed value did not change, every byte (including comments) is kept untouched.
+// Interleaved unrelated [section] blocks are preserved rather than wiped.
 func replaceArrayTables(doc, name string, items any) string {
-	currentText := doc
-	for _, line := range strings.Split(doc, "\n") {
-		_ = line
-	}
 	var parsed struct {
 		Sources []Source `toml:"sources"`
 		Targets []Target `toml:"targets"`
 	}
-	if toml.Unmarshal([]byte(currentText), &parsed) == nil {
-		if name == "sources" && reflect.DeepEqual(parsed.Sources, items) && len(items.([]Source)) > 0 && strings.Contains(currentText, "[[sources]]") {
-			return doc
+	if toml.Unmarshal([]byte(doc), &parsed) == nil {
+		if name == "sources" {
+			srcItems := items.([]Source)
+			if len(srcItems) == 0 && len(parsed.Sources) == 0 && !strings.Contains(doc, "[[sources]]") {
+				return doc
+			}
+			if len(srcItems) > 0 && reflect.DeepEqual(parsed.Sources, srcItems) && strings.Contains(doc, "[[sources]]") {
+				return doc
+			}
 		}
-		if name == "targets" && reflect.DeepEqual(parsed.Targets, items) && len(items.([]Target)) > 0 && strings.Contains(currentText, "[[targets]]") {
-			return doc
+		if name == "targets" {
+			tgtItems := items.([]Target)
+			if len(tgtItems) == 0 && len(parsed.Targets) == 0 && !strings.Contains(doc, "[[targets]]") {
+				return doc
+			}
+			if len(tgtItems) > 0 && reflect.DeepEqual(parsed.Targets, tgtItems) && strings.Contains(doc, "[[targets]]") {
+				return doc
+			}
 		}
 	}
 
@@ -317,14 +326,25 @@ func replaceArrayTables(doc, name string, items any) string {
 		out := strings.TrimRight(doc, "\n")
 		return out + "\n\n" + newBlock
 	}
-	first, last := blocks[0][0], blocks[len(blocks)-1][1]
-	rest := append([]string{}, lines[first:last]...)
-	if newBlock != "" {
-		rest = strings.Split(strings.TrimRight(newBlock, "\n"), "\n")
+	// Remove trailing blocks in reverse order so indices stay valid and interleaved sections survive.
+	for k := len(blocks) - 1; k >= 1; k-- {
+		bStart, bEnd := blocks[k][0], blocks[k][1]
+		if bEnd < len(lines) && strings.TrimSpace(lines[bEnd]) == "" {
+			bEnd++
+		}
+		lines = append(lines[:bStart], lines[bEnd:]...)
 	}
-	out := append([]string{}, lines[:first]...)
-	out = append(out, rest...)
-	out = append(out, lines[last:]...)
+	firstStart, firstEnd := blocks[0][0], blocks[0][1]
+	var replacement []string
+	if newBlock != "" {
+		replacement = strings.Split(strings.TrimRight(newBlock, "\n"), "\n")
+	} else if firstEnd < len(lines) && strings.TrimSpace(lines[firstEnd]) == "" {
+		firstEnd++
+	}
+	out := make([]string, 0, len(lines)-firstEnd+firstStart+len(replacement))
+	out = append(out, lines[:firstStart]...)
+	out = append(out, replacement...)
+	out = append(out, lines[firstEnd:]...)
 	return strings.Join(out, "\n")
 }
 
@@ -382,6 +402,7 @@ const defaultConfigText = `# reelmark configuration
 listen = "0.0.0.0:8099"
 base_url = ""
 trust_proxy = false
+cors_origins = []
 
 [auth]
 username = "admin"
@@ -414,4 +435,7 @@ enabled = false
 ffmpeg = "ffmpeg"
 cache_max_mb = 4096
 concurrency = 1
+hwaccel = "auto"
+vaapi_device = "/dev/dri/renderD128"
+segment_seconds = 4
 `
